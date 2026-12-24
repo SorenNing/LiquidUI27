@@ -66,6 +66,7 @@ final class LGSlider: UIView {
         lensSurface.isLens = true
         lensSurface.liftedMaterial = .thumb
         lensSurface.cornerRadiusValue = -1
+        lensSurface.extraExcludedViews = [restingThumb]
         lensSurface.isHidden = true
         addSubview(lensSurface)
 

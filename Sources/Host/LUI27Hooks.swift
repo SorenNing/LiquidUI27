@@ -63,12 +63,14 @@ final class LUI27Bootstrap: NSObject {
         swizzle(UINavigationBar.self, #selector(UINavigationBar.layoutSubviews), #selector(UINavigationBar.lui27_layoutSubviews))
         swizzle(UINavigationBar.self, #selector(UINavigationBar.didMoveToWindow), #selector(UINavigationBar.lui27_didMoveToWindow))
 
-        // GlassSurface / Menu / BarButton / ColorPicker panels
-        for menuClsName in ["_UIContextMenuListView", "_UIPopoverView"] {
-            if let cls = NSClassFromString(menuClsName) {
-                swizzle(cls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_panelDidMoveToWindow))
-                swizzle(cls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_panelLayoutSubviews))
-            }
+        // GlassSurface / Menu / Popover / BarButton / ColorPicker panels (each class MUST have its own unique replacement selector!)
+        if let ctxCls = NSClassFromString("_UIContextMenuListView") {
+            swizzle(ctxCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_ctxMenuDidMoveToWindow))
+            swizzle(ctxCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_ctxMenuLayoutSubviews))
+        }
+        if let popCls = NSClassFromString("_UIPopoverView") {
+            swizzle(popCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_popoverDidMoveToWindow))
+            swizzle(popCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_popoverLayoutSubviews))
         }
         if let btnCls = NSClassFromString("_UIButtonBarButton") {
             swizzle(btnCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_barButtonDidMoveToWindow))
@@ -507,29 +509,45 @@ private extension UIView {
         glass.renderFrame(forceCapture: false)
     }
 
-    @objc func lui27_panelDidMoveToWindow() {
-        lui27_panelDidMoveToWindow()
-        MainActor.assumeIsolated {
-            let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
-            let rad = max(13.0, layer.cornerRadius)
-            let panel = ensureGlassPanel(radius: rad)
-            hideNativeBackdropViews(except: panel, depth: 3)
-            panel.frame = bounds
-            panel.playOpenAnimation()
-        }
+    @objc func lui27_ctxMenuDidMoveToWindow() {
+        lui27_ctxMenuDidMoveToWindow()
+        MainActor.assumeIsolated { lui27_handlePanelMoveToWindow() }
     }
 
-    @objc func lui27_panelLayoutSubviews() {
-        lui27_panelLayoutSubviews()
-        MainActor.assumeIsolated {
-            let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
-            let rad = max(13.0, layer.cornerRadius)
-            let panel = ensureGlassPanel(radius: rad)
-            hideNativeBackdropViews(except: panel, depth: 3)
-            panel.frame = bounds
-        }
+    @objc func lui27_ctxMenuLayoutSubviews() {
+        lui27_ctxMenuLayoutSubviews()
+        MainActor.assumeIsolated { lui27_handlePanelLayout() }
+    }
+
+    @objc func lui27_popoverDidMoveToWindow() {
+        lui27_popoverDidMoveToWindow()
+        MainActor.assumeIsolated { lui27_handlePanelMoveToWindow() }
+    }
+
+    @objc func lui27_popoverLayoutSubviews() {
+        lui27_popoverLayoutSubviews()
+        MainActor.assumeIsolated { lui27_handlePanelLayout() }
+    }
+
+    @MainActor
+    private func lui27_handlePanelMoveToWindow() {
+        let cfg = LUI27Config.shared
+        guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
+        let rad = max(13.0, layer.cornerRadius)
+        let panel = ensureGlassPanel(radius: rad)
+        hideNativeBackdropViews(except: panel, depth: 3)
+        panel.frame = bounds
+        panel.playOpenAnimation()
+    }
+
+    @MainActor
+    private func lui27_handlePanelLayout() {
+        let cfg = LUI27Config.shared
+        guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
+        let rad = max(13.0, layer.cornerRadius)
+        let panel = ensureGlassPanel(radius: rad)
+        hideNativeBackdropViews(except: panel, depth: 3)
+        panel.frame = bounds
     }
 
     @MainActor

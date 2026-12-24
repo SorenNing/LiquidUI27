@@ -67,6 +67,7 @@ final class LGSwitch: UIView {
         lensSurface.isLens = true
         lensSurface.liftedMaterial = .knob
         lensSurface.cornerRadiusValue = -1
+        lensSurface.extraExcludedViews = [restingKnob]
         lensSurface.isHidden = true
         addSubview(lensSurface)
 
