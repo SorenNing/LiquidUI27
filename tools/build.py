@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -13,9 +14,25 @@ from mkdeb import build_deb
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "com.ning.liquidui27"
 NAME = "LiquidUI27"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 MIN_IOS = "16.0"
 SDK_TOOL = ["xcrun", "--sdk", "iphoneos"]
+SNAPSHOT_PATH = "/var/mobile/Library/Accessibility/com.ning.liquidui27.plist"
+
+
+def make_libsandy_profile(is_roothide: bool) -> bytes:
+    target_path = ("/rootfs" if is_roothide else "") + SNAPSHOT_PATH
+    profile = {
+        "AllowedProcesses": ["*"],
+        "Extensions": [
+            {
+                "type": "file",
+                "extension_class": "com.apple.app-sandbox.read",
+                "path": target_path,
+            }
+        ],
+    }
+    return plistlib.dumps(profile)
 
 
 def run(*cmd, capture=False):
@@ -58,21 +75,29 @@ def build_variant(variant: str, sdk: str) -> dict:
         f"-mios-version-min={MIN_IOS}", "-o", air)
     run(*SDK_TOOL, "metallib", air, "-o", metallib)
 
-    # 2. Compile ObjC host constructor
-    host_o = out / "LUI27Host.o"
-    clang_flags = [
-        "-target", target, "-isysroot", sdk, "-fobjc-arc", "-O2", "-c",
-        ROOT / "Sources/Host/LUI27Host.m", "-o", host_o
-    ]
-    if is_roothide:
-        clang_flags.insert(4, "-fno-ptrauth-objc-class-ro")
-    run(*SDK_TOOL, "clang", *clang_flags)
+    # 2. Compile ObjC host files (LUI27Host.m + TabBarHost/Host.m + TabBarHost/TabBarRuntime.m)
+    objc_objs = []
+    for src_rel, obj_name in [
+        ("Sources/Host/LUI27Host.m", "LUI27Host.o"),
+        ("Sources/TabBarHost/Host.m", "TabBarHost.o"),
+        ("Sources/TabBarHost/TabBarRuntime.m", "TabBarRuntime.o"),
+    ]:
+        obj_path = out / obj_name
+        clang_flags = [
+            "-target", target, "-isysroot", sdk, "-fobjc-arc", "-O2", "-c",
+            ROOT / src_rel, "-o", obj_path
+        ]
+        if is_roothide:
+            clang_flags.insert(4, "-fno-ptrauth-objc-class-ro")
+        run(*SDK_TOOL, "clang", *clang_flags)
+        objc_objs.append(obj_path)
 
     # 3. Compile Swift + Host into LiquidUI27.dylib
     swift_files = sorted(
         list((ROOT / "Sources/Core").glob("*.swift")) +
         list((ROOT / "Sources/Controls").glob("*.swift")) +
-        list((ROOT / "Sources/Host").glob("*.swift"))
+        list((ROOT / "Sources/Host").glob("*.swift")) +
+        list((ROOT / "Sources/TabBarHost").glob("*.swift"))
     )
     dylib = out / f"{NAME}.dylib"
     install_name = f"/{prefix}Library/MobileSubstrate/DynamicLibraries/{NAME}.dylib"
@@ -89,7 +114,7 @@ def build_variant(variant: str, sdk: str) -> dict:
         "-emit-library", "-module-name", NAME,
         "-module-cache-path", out / "ModuleCache",
         "-import-objc-header", ROOT / "Sources/LiquidUI27-Bridging-Header.h",
-        *swift_files, host_o, *frameworks,
+        *swift_files, *objc_objs, *frameworks,
         "-Xlinker", "-install_name", "-Xlinker", install_name,
         "-o", dylib)
 
@@ -138,7 +163,11 @@ def build_variant(variant: str, sdk: str) -> dict:
     shutil.copy2(ROOT / "Prefs/Resources/Root.plist", prefs_dir / "Root.plist")
     shutil.copy2(ROOT / "Prefs/entry.plist", loader_dir / f"{NAME}.plist")
 
-    depends = "firmware (>= 16.0), mobilesubstrate, preferenceloader"
+    sandy_dir = stage / prefix / "Library/libSandy"
+    sandy_dir.mkdir(parents=True, exist_ok=True)
+    (sandy_dir / "LiquidUI27_ReadConfig.plist").write_bytes(make_libsandy_profile(is_roothide))
+
+    depends = "firmware (>= 16.0), mobilesubstrate, preferenceloader, com.opa334.libsandy"
     if is_roothide:
         depends += ", roothide (>= 0.0.1)"
 

@@ -272,16 +272,20 @@ final class LGTabBar: UIView {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         updateSelectionPillColor()
         applyItemColors()
         invalidateBackground()
+        updateLayoutFromPhysics()
+        CATransaction.commit()
     }
 
     private func effectiveIsDark() -> Bool {
         let appRaw = LUI27Config.shared.appearanceMode
         if appRaw == LGAppearanceMode.light.rawValue { return false }
         if appRaw == LGAppearanceMode.dark.rawValue { return true }
-        if let autoDark = autoDetectedDark { return autoDark }
+        if let win = window { return win.traitCollection.userInterfaceStyle == .dark }
         return traitCollection.userInterfaceStyle == .dark
     }
 

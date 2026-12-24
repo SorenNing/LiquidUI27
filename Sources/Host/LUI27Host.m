@@ -1,4 +1,5 @@
 #import "LUI27Host.h"
+#import "../TabBarHost/TabBarRuntime.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <unistd.h>
@@ -6,6 +7,23 @@
 @interface LUI27Bootstrap : NSObject
 + (void)installAllHooks;
 @end
+
+static BOOL LUI27AllowsProcess(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *bid = bundle.bundleIdentifier ?: @"";
+    NSString *path = bundle.bundlePath.lowercaseString ?: @"";
+    if (!bid.length || ![path.pathExtension isEqualToString:@"app"] ||
+        [path containsString:@".appex/"] ||
+        [bundle.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class] ||
+        [bid isEqualToString:@"com.apple.springboard"] ||
+        [bid isEqualToString:@"com.apple.backboardd"] ||
+        [bid hasPrefix:@"com.apple.WebKit."] ||
+        [bid hasPrefix:@"com.apple.Keyboard"] ||
+        [bid hasPrefix:@"com.apple.keyboard"]) {
+        return NO;
+    }
+    return YES;
+}
 
 static dispatch_queue_t LUI27LogQueue(void) {
     static dispatch_queue_t q = nil;
@@ -59,15 +77,17 @@ void LUI27InstallHooks(void) {
     gInstalled = YES;
 
     NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    // Keep SpringBoard & system daemons untouched so desktop/CC/lockscreen tweaks stay independent
-    if ([bid isEqualToString:@"com.apple.springboard"] ||
-        [bid isEqualToString:@"com.apple.backboardd"] ||
-        [bid hasPrefix:@"com.apple.WebKit."]) {
+    if (!LUI27AllowsProcess()) {
         LUI27Note(@"ctor-skip", bid);
         return;
     }
 
     LUI27Note(@"ctor-enter", bid);
+    if (NSThread.isMainThread) {
+        NG27TBInstallHostHooks();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ NG27TBInstallHostHooks(); });
+    }
     Class cls = objc_getClass("LUI27Bootstrap");
     if (cls && [cls respondsToSelector:@selector(installAllHooks)]) {
         ((void (*)(id, SEL))objc_msgSend)(cls, @selector(installAllHooks));

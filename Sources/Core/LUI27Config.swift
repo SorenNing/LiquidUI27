@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum LUI27MaterialMode: Int {
     case regular = 0
@@ -14,7 +15,11 @@ enum LUI27AppearanceMode: Int {
 @objc final class LUI27Config: NSObject {
     @objc static let shared = LUI27Config()
     private static let suiteName = "com.ning.liquidui27"
+    static let snapshotPath = "/var/mobile/Library/Accessibility/com.ning.liquidui27.plist"
+    static let sandyProfileName = "LiquidUI27_ReadConfig"
     static let changedNotification = Notification.Name("com.ning.liquidui27.configChanged")
+
+    private static var sandyApplied = false
 
     @objc var enabled: Bool = true
     @objc var materialMode: Int = LUI27MaterialMode.regular.rawValue
@@ -32,7 +37,31 @@ enum LUI27AppearanceMode: Int {
     @objc var progressiveBlurEnabled: Bool = true
     @objc var colorPickerEnabled: Bool = true
 
-    private var token: Int32 = 0
+    private static func applyLibSandyIfNeeded() {
+        guard !sandyApplied else { return }
+        sandyApplied = true
+        typealias ApplyFn = @convention(c) (UnsafePointer<CChar>) -> Int32
+        let paths = [
+            "/usr/lib/libsandy.dylib",
+            "/var/jb/usr/lib/libsandy.dylib",
+            "/Library/Frameworks/libsandy.dylib"
+        ]
+        var sym: UnsafeMutableRawPointer? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "libSandy_applyProfile")
+        if sym == nil {
+            for p in paths {
+                if let h = dlopen(p, RTLD_LAZY) {
+                    if let s = dlsym(h, "libSandy_applyProfile") {
+                        sym = s
+                        break
+                    }
+                }
+            }
+        }
+        if let sym {
+            let fn = unsafeBitCast(sym, to: ApplyFn.self)
+            _ = Self.sandyProfileName.withCString { fn($0) }
+        }
+    }
 
     override init() {
         super.init()
@@ -48,6 +77,8 @@ enum LUI27AppearanceMode: Int {
                 DispatchQueue.main.async {
                     cfg.reload()
                     NotificationCenter.default.post(name: LUI27Config.changedNotification, object: nil)
+                    NG27TBReloadPreferences()
+                    LGGlassSurface.refreshAllActive()
                 }
             },
             name,
@@ -57,18 +88,35 @@ enum LUI27AppearanceMode: Int {
     }
 
     @objc func reload() {
-        let defaults = UserDefaults(suiteName: Self.suiteName)
-        let dict = defaults?.dictionaryRepresentation() ?? [:]
+        Self.applyLibSandyIfNeeded()
+
+        var snapDict: [String: Any]? = nil
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: Self.snapshotPath)),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
+            snapDict = plist
+        }
+
+        let domain = Self.suiteName as CFString
+        CFPreferencesAppSynchronize(domain)
+
+        func rawVal(_ key: String) -> Any? {
+            if let s = snapDict, let v = s[key] { return v }
+            if let v = CFPreferencesCopyAppValue(key as CFString, domain) { return v }
+            return nil
+        }
         func boolVal(_ key: String, _ fallback: Bool) -> Bool {
-            if let v = dict[key] as? Bool { return v }
-            if let n = dict[key] as? NSNumber { return n.boolValue }
+            guard let v = rawVal(key) else { return fallback }
+            if let b = v as? Bool { return b }
+            if let n = v as? NSNumber { return n.boolValue }
             return fallback
         }
         func intVal(_ key: String, _ fallback: Int) -> Int {
-            if let v = dict[key] as? Int { return v }
-            if let n = dict[key] as? NSNumber { return n.intValue }
+            guard let v = rawVal(key) else { return fallback }
+            if let i = v as? Int { return i }
+            if let n = v as? NSNumber { return n.intValue }
             return fallback
         }
+
         enabled = boolVal("Enabled", true)
         materialMode = intVal("MaterialMode", LUI27MaterialMode.regular.rawValue)
         appearanceMode = intVal("AppearanceMode", LUI27AppearanceMode.auto.rawValue)

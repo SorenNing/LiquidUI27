@@ -6,9 +6,15 @@ import Darwin
 @MainActor
 enum LUI27CaptureState {
     private static var depth: Int = 0
-    static var isCapturing: Bool { depth > 0 }
-    static func begin() { depth += 1 }
-    static func end() { if depth > 0 { depth -= 1 } }
+    static var isCapturing: Bool { depth > 0 || NGSystemTabIsCapturing() }
+    static func begin() {
+        depth += 1
+        NGSystemTabCaptureBegin()
+    }
+    static func end() {
+        if depth > 0 { depth -= 1 }
+        NGSystemTabCaptureEnd()
+    }
 }
 
 /// Pure @glass-hq/liquid-glass Metal context (zero legacy Theseus code).

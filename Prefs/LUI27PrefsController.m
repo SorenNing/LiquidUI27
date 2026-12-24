@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
+#include <sys/stat.h>
 
 @interface PSSpecifier : NSObject
 - (id)propertyForKey:(NSString *)key;
@@ -16,7 +17,65 @@
 @end
 
 static NSString *const kLUI27Domain = @"com.ning.liquidui27";
+static NSString *const kLUI27SnapshotPath = @"/var/mobile/Library/Accessibility/com.ning.liquidui27.plist";
 static CFStringRef const kLUI27Changed = CFSTR("com.ning.liquidui27/changed");
+
+static NSArray<NSString *> *LUI27AllKeys(void) {
+    return @[
+        @"Enabled", @"MaterialMode", @"AppearanceMode", @"FingerGlowEnabled",
+        @"TabBarEnabled", @"SwitchEnabled", @"SliderEnabled", @"SegmentedEnabled",
+        @"ButtonToolbarEnabled", @"MenuEnabled", @"SurfaceEnabled",
+        @"ProgressiveBlurEnabled", @"ColorPickerEnabled"
+    ];
+}
+
+static void LUI27WriteSnapshotAndNotify(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kLUI27Domain);
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    NSDictionary *defaults = @{
+        @"Enabled": @YES,
+        @"MaterialMode": @0,
+        @"AppearanceMode": @0,
+        @"FingerGlowEnabled": @YES,
+        @"TabBarEnabled": @YES,
+        @"SwitchEnabled": @YES,
+        @"SliderEnabled": @YES,
+        @"SegmentedEnabled": @YES,
+        @"ButtonToolbarEnabled": @YES,
+        @"MenuEnabled": @YES,
+        @"SurfaceEnabled": @YES,
+        @"ProgressiveBlurEnabled": @YES,
+        @"ColorPickerEnabled": @YES
+    };
+    for (NSString *k in LUI27AllKeys()) {
+        CFPropertyListRef val = CFPreferencesCopyAppValue((__bridge CFStringRef)k, (__bridge CFStringRef)kLUI27Domain);
+        if (val) {
+            dict[k] = CFBridgingRelease(val);
+        } else if (defaults[k]) {
+            dict[k] = defaults[k];
+        }
+    }
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:nil];
+    if (data.length > 0) {
+        NSString *dir = [kLUI27SnapshotPath stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        [data writeToFile:kLUI27SnapshotPath atomically:YES];
+        chmod(kLUI27SnapshotPath.fileSystemRepresentation, 0644);
+    }
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        kLUI27Changed,
+        NULL,
+        NULL,
+        true
+    );
+}
 
 @implementation LUI27PrefsController
 
@@ -27,6 +86,11 @@ static CFStringRef const kLUI27Changed = CFSTR("com.ning.liquidui27/changed");
         [self setValue:specifiers forKey:@"_specifiers"];
     }
     return specifiers;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    LUI27WriteSnapshotAndNotify();
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -46,34 +110,16 @@ static CFStringRef const kLUI27Changed = CFSTR("com.ning.liquidui27/changed");
         CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kLUI27Domain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)kLUI27Domain);
     }
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        kLUI27Changed,
-        NULL,
-        NULL,
-        true
-    );
+    LUI27WriteSnapshotAndNotify();
 }
 
 - (void)resetDefaults:(PSSpecifier *)specifier {
     (void)specifier;
-    NSArray<NSString *> *keys = @[
-        @"Enabled", @"MaterialMode", @"AppearanceMode", @"FingerGlowEnabled",
-        @"TabBarEnabled", @"SwitchEnabled", @"SliderEnabled", @"SegmentedEnabled",
-        @"ButtonToolbarEnabled", @"MenuEnabled", @"SurfaceEnabled",
-        @"ProgressiveBlurEnabled", @"ColorPickerEnabled"
-    ];
-    for (NSString *k in keys) {
+    for (NSString *k in LUI27AllKeys()) {
         CFPreferencesSetAppValue((__bridge CFStringRef)k, NULL, (__bridge CFStringRef)kLUI27Domain);
     }
     CFPreferencesAppSynchronize((__bridge CFStringRef)kLUI27Domain);
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        kLUI27Changed,
-        NULL,
-        NULL,
-        true
-    );
+    LUI27WriteSnapshotAndNotify();
     [self reloadSpecifiers];
 }
 

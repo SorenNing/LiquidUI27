@@ -5,6 +5,16 @@ import Metal
 /// Pure 1:1 @glass-hq/liquid-glass surface & GlassGroup Metal view.
 @MainActor
 final class LGGlassSurface: UIView {
+    private static let activeSurfaces = NSHashTable<LGGlassSurface>.weakObjects()
+
+    static func refreshAllActive() {
+        for s in activeSurfaces.allObjects {
+            if s.window != nil && !s.isHidden {
+                s.invalidateBackdrop()
+            }
+        }
+    }
+
     private let metalLayer = CAMetalLayer()
     private let bridge = LGRendererBridge()
     private let backdropCapturer = LGTextureCapturer()
@@ -54,6 +64,7 @@ final class LGGlassSurface: UIView {
             metalLayer.device = device
         }
         layer.addSublayer(metalLayer)
+        Self.activeSurfaces.add(self)
     }
 
     required init?(coder: NSCoder) {
@@ -65,6 +76,16 @@ final class LGGlassSurface: UIView {
         if let scale = window?.screen.scale {
             metalLayer.contentsScale = scale
             invalidateBackdrop()
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            invalidateBackdrop()
+            CATransaction.commit()
         }
     }
 
@@ -118,7 +139,7 @@ final class LGGlassSurface: UIView {
             CATransaction.commit()
         }
 
-        let systemDark = traitCollection.userInterfaceStyle == .dark
+        let systemDark = win.traitCollection.userInterfaceStyle == .dark
         let now = CACurrentMediaTime()
         let winRect = convert(layerFrame, to: win)
 

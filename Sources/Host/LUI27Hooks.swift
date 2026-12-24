@@ -34,11 +34,7 @@ final class LUI27Bootstrap: NSObject {
         guard !didInstall else { return }
         didInstall = true
 
-        // UITabBar -> LGTabBar
-        swizzle(UITabBar.self, #selector(UITabBar.layoutSubviews), #selector(UITabBar.lui27_layoutSubviews))
-        swizzle(UITabBar.self, #selector(UITabBar.didMoveToWindow), #selector(UITabBar.lui27_didMoveToWindow))
-        swizzle(UITabBar.self, #selector(UITabBar.setItems(_:animated:)), #selector(UITabBar.lui27_setItems(_:animated:)))
-        swizzle(UITabBar.self, NSSelectorFromString("setSelectedItem:"), #selector(UITabBar.lui27_setSelectedItem(_:)))
+        // UITabBar is owned by TabBarHost/Host.m + Bridge.swift (QQ/WeChat/Photos/Phone/Files + anti-flash reveal)
 
         // UISwitch -> LGSwitch
         swizzle(UISwitch.self, #selector(UISwitch.layoutSubviews), #selector(UISwitch.lui27_layoutSubviews))
