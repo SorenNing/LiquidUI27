@@ -26,8 +26,6 @@ final class LGMetalContext {
     let blurPipelineState: MTLRenderPipelineState
     let glassPipelineState: MTLRenderPipelineState
     let clearEmptyTexture: MTLTexture
-    let lightNeutralBackdrop: MTLTexture
-    let darkNeutralBackdrop: MTLTexture
 
     private static func makeSolidTexture(device: MTLDevice, bgra: UInt32) -> MTLTexture? {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -95,10 +93,7 @@ final class LGMetalContext {
 
         guard let blurPSO = try? device.makeRenderPipelineState(descriptor: blurDesc),
               let glassPSO = try? device.makeRenderPipelineState(descriptor: glassDesc),
-              let emptyTex = Self.makeSolidTexture(device: device, bgra: 0x00000000),
-              // BGRA little-endian: 0xAARRGGBB -> light neutral ~0.95, dark neutral ~0.16
-              let lightTex = Self.makeSolidTexture(device: device, bgra: 0xFFF2F2F5),
-              let darkTex = Self.makeSolidTexture(device: device, bgra: 0xFF28282C) else {
+              let emptyTex = Self.makeSolidTexture(device: device, bgra: 0x00000000) else {
             return nil
         }
 
@@ -107,18 +102,17 @@ final class LGMetalContext {
         self.blurPipelineState = blurPSO
         self.glassPipelineState = glassPSO
         self.clearEmptyTexture = emptyTex
-        self.lightNeutralBackdrop = lightTex
-        self.darkNeutralBackdrop = darkTex
     }
 }
 
-/// Safe, GPU-friendly backdrop & content texture capturer for UIKit windows.
-/// Uses drawHierarchy on non-excluded sibling subtrees so CAMetalLayer (e.g. Photos Library/Recents)
-/// renders transparently with zero hide/show flicker and minimal CPU overhead.
+/// Fast, adaptive backdrop & content texture capturer for UIKit windows.
+/// Uses ultra-fast CALayer.render(in:) (<0.5ms) for normal UIKit/CA hierarchies (App Store, WeChat, QQ, Files, etc.)
+/// and only falls back to GPU drawHierarchy on subtrees that actually host a CAMetalLayer (e.g. Photos Library/Recents).
 final class LGTextureCapturer {
     private var texture: MTLTexture?
     private var pixelBuffer: [UInt8] = []
     private var isCapturing = false
+    private(set) var lastUsedGPUHierarchy = false
 
     private func ensureTexture(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
         guard width > 0, height > 0 else { return nil }
@@ -138,13 +132,26 @@ final class LGTextureCapturer {
     }
 
     @MainActor
+    private static func containsMetalLayer(_ layer: CALayer, depth: Int = 0) -> Bool {
+        if layer is CAMetalLayer || layer is CAEAGLLayer { return true }
+        if depth >= 10 { return false }
+        guard let subs = layer.sublayers, !subs.isEmpty else { return false }
+        for sub in subs {
+            if sub.isHidden || sub.opacity <= 0.01 { continue }
+            if containsMetalLayer(sub, depth: depth + 1) { return true }
+        }
+        return false
+    }
+
+    @MainActor
     private func drawSubtreesExcluding(
         root: UIView,
         window: UIWindow,
         regionInWindow: CGRect,
         excludedIds: Set<ObjectIdentifier>,
         ancestorIds: Set<ObjectIdentifier>,
-        ctx: CGContext
+        ctx: CGContext,
+        usedGPUHierarchy: inout Bool
     ) -> Bool {
         var drewAny = false
         for sub in root.subviews {
@@ -168,20 +175,27 @@ final class LGTextureCapturer {
                     regionInWindow: regionInWindow,
                     excludedIds: excludedIds,
                     ancestorIds: ancestorIds,
-                    ctx: ctx
+                    ctx: ctx,
+                    usedGPUHierarchy: &usedGPUHierarchy
                 ) {
                     drewAny = true
                 }
             } else {
                 ctx.saveGState()
                 ctx.translateBy(x: frameInWin.origin.x, y: frameInWin.origin.y)
-                UIGraphicsPushContext(ctx)
-                let ok = sub.drawHierarchy(
-                    in: CGRect(origin: .zero, size: frameInWin.size),
-                    afterScreenUpdates: false
-                )
-                UIGraphicsPopContext()
-                if !ok {
+                if Self.containsMetalLayer(sub.layer) {
+                    usedGPUHierarchy = true
+                    UIGraphicsPushContext(ctx)
+                    let ok = sub.drawHierarchy(
+                        in: CGRect(origin: .zero, size: frameInWin.size),
+                        afterScreenUpdates: false
+                    )
+                    UIGraphicsPopContext()
+                    if !ok {
+                        sub.layer.render(in: ctx)
+                    }
+                } else {
+                    // Ultra-fast CA render (<0.5ms at 0.5x), zero GPU readback stall during scrolling.
                     sub.layer.render(in: ctx)
                 }
                 ctx.restoreGState()
@@ -235,6 +249,7 @@ final class LGTextureCapturer {
 
         LUI27CaptureState.begin()
         var drewViaSubtrees = false
+        var usedGPU = false
         pixelBuffer.withUnsafeMutableBytes { raw in
             if let ctx = CGContext(
                 data: raw.baseAddress,
@@ -260,10 +275,12 @@ final class LGTextureCapturer {
                     regionInWindow: regionInWindow,
                     excludedIds: excludedIds,
                     ancestorIds: ancestorIds,
-                    ctx: ctx
+                    ctx: ctx,
+                    usedGPUHierarchy: &usedGPU
                 )
             }
         }
+        lastUsedGPUHierarchy = usedGPU
 
         if !drewViaSubtrees {
             let prevOpacities = views.map { $0.layer.opacity }

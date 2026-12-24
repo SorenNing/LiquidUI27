@@ -3,6 +3,8 @@ import QuartzCore
 import Metal
 
 /// Pure 1:1 @glass-hq/liquid-glass surface & GlassGroup Metal view.
+/// Supports true 1:1 renderer.ts surface.output chaining: a lens over a glass bar
+/// refracts the rendered glass bar output texture directly (never raw page backdrop, never fake solid fill).
 @MainActor
 final class LGGlassSurface: UIView {
     private static let activeSurfaces = NSHashTable<LGGlassSurface>.weakObjects()
@@ -26,7 +28,16 @@ final class LGGlassSurface: UIView {
     private(set) var lastCapturedWinRect: CGRect = .zero
     private(set) var lastResolvedDark: Bool = false
 
+    // 1:1 renderer.ts `surface.output`: rendered glass output kept for a lens lying over this surface
+    var keepOutputTexture: Bool = false
+    private(set) var outputTexture: MTLTexture?
+    private(set) var lastOutputWinRect: CGRect = .zero
+
+    /// Legacy shared raw backdrop (not used by TabBar lens)
     weak var sharedBackdropSurface: LGGlassSurface?
+    /// True 1:1 compositor chain: lens samples this underlying glass surface's rendered `outputTexture`
+    weak var compositeBackdropSurface: LGGlassSurface?
+
     weak var excludedBar: UIView?
     var extraExcludedViews: [UIView] = []
     weak var contentSourceView: UIView?
@@ -37,7 +48,6 @@ final class LGGlassSurface: UIView {
 
     // Surface optical parameters
     var isLens: Bool = false
-    var skipWindowBackdropForLens: Bool = false
     var liftedMaterial: LGMaterial = .lens
     var lensLift: Float = 0.0
     var cornerRadiusValue: CGFloat = -1.0 // -1 = capsule
@@ -112,11 +122,29 @@ final class LGGlassSurface: UIView {
     func pauseRendering() {
         cachedBackdrop = nil
         cachedContent = nil
+        outputTexture = nil
     }
 
     func invalidateBackdrop() {
         lastCaptureTime = 0
         renderFrame(forceCapture: true)
+    }
+
+    private func ensureOutputTexture(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
+        guard width > 0, height > 0 else { return nil }
+        if let existing = outputTexture, existing.width == width, existing.height == height {
+            return existing
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        outputTexture = device.makeTexture(descriptor: desc)
+        return outputTexture
     }
 
     func renderFrame(forceCapture: Bool = false) {
@@ -148,21 +176,31 @@ final class LGGlassSurface: UIView {
         var densityOverride: Float? = nil
         let isDark: Bool
 
-        if isLens && skipWindowBackdropForLens {
-            // 1:1 original tab bar lens: refracts magnified tinted labels/icons over a clean glass tone
-            // without capturing page backdrop photos/text behind the tab bar (and zero window capture cost).
-            let appMode = LUI27Config.shared.appearanceMode
-            if appMode == LGAppearanceMode.light.rawValue {
-                isDark = false
-            } else if appMode == LGAppearanceMode.dark.rawValue {
-                isDark = true
-            } else {
-                isDark = sharedBackdropSurface?.lastResolvedDark ?? systemDark
+        if let comp = compositeBackdropSurface {
+            // 1:1 original renderer.ts: lens samples the underlying glass surface's rendered outputTexture
+            // (already blurred, tinted, and lit by the bar glass), never the raw page behind the bar.
+            if comp.outputTexture == nil {
+                comp.renderFrame(forceCapture: false)
             }
-            cachedBackdrop = isDark ? ctx.darkNeutralBackdrop : ctx.lightNeutralBackdrop
+            guard let compTex = comp.outputTexture, !comp.lastOutputWinRect.isEmpty else { return }
+            cachedBackdrop = compTex
+            detectedDarkness = comp.detectedDarkness
+            isDark = comp.lastResolvedDark
             lastResolvedDark = isDark
-            if let srcView = contentSourceView {
-                let srcRect = convert(layerFrame, to: srcView)
+
+            let bgRect = comp.lastOutputWinRect
+            let invW = Float(1.0 / bgRect.width)
+            let invH = Float(1.0 / bgRect.height)
+            mapTransformOverride = SIMD4<Float>(
+                invW,
+                invH,
+                Float(winRect.minX - bgRect.minX) * invW,
+                Float(winRect.minY - bgRect.minY) * invH
+            )
+            densityOverride = Float(compTex.width) * invW
+
+            if isLens, let srcView = contentSourceView {
+                let srcRect = comp.convert(comp.bounds.insetBy(dx: -comp.paddingPt, dy: -comp.paddingPt), to: srcView)
                 cachedContent = contentCapturer.captureViewContent(
                     view: srcView,
                     regionInView: srcRect,
@@ -203,7 +241,8 @@ final class LGGlassSurface: UIView {
                 cachedContent = nil
             }
         } else {
-            let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= (1.0 / 12.0)
+            let minInterval: CFTimeInterval = backdropCapturer.lastUsedGPUHierarchy ? (1.0 / 8.0) : (1.0 / 12.0)
+            let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= minInterval
             if needCapture {
                 var excluded: [UIView] = [self]
                 if !isLens, let sv = superview { excluded.append(sv) }
@@ -228,8 +267,6 @@ final class LGGlassSurface: UIView {
                 }
             }
 
-            // Respect system light/dark appearance in Auto mode so dark apps never flash white pills
-            // and light apps never flip black when scrolling over a dark thumbnail.
             let appMode = LUI27Config.shared.appearanceMode
             if appMode == LGAppearanceMode.light.rawValue {
                 isDark = false
@@ -274,6 +311,17 @@ final class LGGlassSurface: UIView {
 
         let effectiveOpacity: CGFloat = isLens ? (alpha * CGFloat(max(0.0, min(1.0, lensLift)))) : alpha
 
+        let renderTarget: MTLTexture
+        let blitToDrawable: Bool
+        if keepOutputTexture,
+           let outTex = ensureOutputTexture(device: ctx.device, width: drawable.texture.width, height: drawable.texture.height) {
+            renderTarget = outTex
+            blitToDrawable = true
+        } else {
+            renderTarget = drawable.texture
+            blitToDrawable = false
+        }
+
         let ok = bridge.encodeLiquidGlass(
             commandBuffer: cmd,
             device: ctx.device,
@@ -282,7 +330,7 @@ final class LGGlassSurface: UIView {
             originalSourceTexture: backdrop,
             itemTexture: cachedContent,
             clearItemTexture: ctx.clearEmptyTexture,
-            destinationTexture: drawable.texture,
+            destinationTexture: renderTarget,
             viewSizePx: SIMD2<Float>(Float(drawW), Float(drawH)),
             paddingPt: CGPoint(x: paddingPt, y: paddingPt),
             cornerRadiusPt: rad,
@@ -310,6 +358,24 @@ final class LGGlassSurface: UIView {
         )
 
         if ok {
+            if blitToDrawable {
+                if let blit = cmd.makeBlitCommandEncoder() {
+                    let size = MTLSize(width: renderTarget.width, height: renderTarget.height, depth: 1)
+                    blit.copy(
+                        from: renderTarget,
+                        sourceSlice: 0,
+                        sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: size,
+                        to: drawable.texture,
+                        destinationSlice: 0,
+                        destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                    blit.endEncoding()
+                }
+                lastOutputWinRect = winRect
+            }
             cmd.present(drawable)
             cmd.commit()
             if let cb = onPresent {

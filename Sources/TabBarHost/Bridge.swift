@@ -220,20 +220,7 @@ private struct TabData: Equatable {
     }
 
     private func setMainSelectionPillHidden(_ hidden: Bool) {
-        for child in glass.subviews {
-            if let tv = child as? LGGlassSurface {
-                if tv.isHidden != hidden { tv.isHidden = hidden }
-                if !hidden && tv.alpha < 0.99 { tv.alpha = 1 }
-                return
-            }
-            for grand in child.subviews {
-                if let tv = grand as? LGGlassSurface {
-                    if tv.isHidden != hidden { tv.isHidden = hidden }
-                    if !hidden && tv.alpha < 0.99 { tv.alpha = 1 }
-                    return
-                }
-            }
-        }
+        glass.ngSetSelectionPillHidden(hidden)
     }
 
     private func teardownSearchButton() {

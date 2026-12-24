@@ -220,6 +220,7 @@ final class LGTabBar: UIView {
         clipsToBounds = false
 
         backgroundGlassView.cornerRadiusValue = -1
+        backgroundGlassView.keepOutputTexture = true
         addSubview(backgroundGlassView)
 
         // Resting selection pill: slightly darker than the glass in both light and dark (measured.md)
@@ -235,9 +236,8 @@ final class LGTabBar: UIView {
         addSubview(tintedRow)
 
         lensSurface.isLens = true
-        lensSurface.skipWindowBackdropForLens = false
         lensSurface.cornerRadiusValue = -1
-        lensSurface.sharedBackdropSurface = backgroundGlassView
+        lensSurface.compositeBackdropSurface = backgroundGlassView
         lensSurface.contentSourceView = tintedRow
         lensSurface.extraExcludedViews = [itemsRow, selectionPillView]
         lensSurface.isHidden = true
@@ -351,6 +351,11 @@ final class LGTabBar: UIView {
         }
     }
 
+    func ngSetSelectionPillHidden(_ hidden: Bool) {
+        selectionPillForcedHidden = hidden
+        updateStaticSelectionVisibility()
+    }
+
     func ngApplySelection(_ index: Int) {
         if index < 0 {
             selectionPillForcedHidden = true
@@ -438,11 +443,10 @@ final class LGTabBar: UIView {
 
     private func slotRect(for index: Int) -> CGRect {
         let count = max(1, items.count)
-        let strip = bounds.insetBy(dx: insetPt, dy: 0)
-        let w = strip.width / CGFloat(count)
+        let w = bounds.width / CGFloat(count)
         let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
         let visualIdx = isRTL ? (count - 1 - index) : index
-        return CGRect(x: strip.minX + CGFloat(visualIdx) * w, y: 0, width: w, height: bounds.height)
+        return CGRect(x: CGFloat(visualIdx) * w, y: 0, width: w, height: bounds.height)
     }
 
     private func centerX(for index: Int) -> Float {
@@ -488,7 +492,7 @@ final class LGTabBar: UIView {
         // Only update frame geometry synchronously inside layoutSubviews; schedule Metal capture/draw asynchronously
         // so CALayer.render(in:) never re-enters layoutSubviews().
         let tabW = items.indices.contains(max(0, selectedIndex)) ? slotRect(for: max(0, selectedIndex)).width : bounds.width
-        let restW = Float(tabW)
+        let restW = Float(max(20, tabW - 2 * insetPt))
         let restH = Float(max(20, bounds.height - 2 * insetPt))
         let box = CGRect(x: CGFloat(xSpring.value) - CGFloat(restW) * 0.5,
                          y: bounds.midY - CGFloat(restH) * 0.5,
@@ -626,10 +630,10 @@ final class LGTabBar: UIView {
         var driftMoving = false
 
         let tabW = items.indices.contains(max(0, selectedIndex)) ? slotRect(for: max(0, selectedIndex)).width : bounds.width
-        let restW = Float(tabW)
+        let restW = Float(max(20, tabW - 2 * insetPt))
         let restH = Float(max(20, bounds.height - 2 * insetPt))
         let growDelta = Float(growsRatio * bounds.height)
-        let liftedW = restW + growDelta
+        let liftedW = Float(tabW) + growDelta
         let liftedH = restH + growDelta
 
         if wasUp {
@@ -719,10 +723,10 @@ final class LGTabBar: UIView {
         backgroundGlassView.renderFrame(forceCapture: false)
 
         let tabW = items.indices.contains(max(0, selectedIndex)) ? slotRect(for: max(0, selectedIndex)).width : bounds.width
-        let restW = Float(tabW)
+        let restW = Float(max(20, tabW - 2 * insetPt))
         let restH = Float(max(20, bounds.height - 2 * insetPt))
         let growDelta = Float(growsRatio * bounds.height)
-        let liftedW = restW + growDelta
+        let liftedW = Float(tabW) + growDelta
         let liftedH = restH + growDelta
 
         let amount = lensSizeSpring.value
