@@ -9,7 +9,7 @@ extension Bundle {
         guard let path = NGTabResourceBundlePath() else { return nil }
         return Bundle(path: path)
     }()
-    static let hasTabMetalResources = resourceBundle?.url(forResource: "default", withExtension: "metallib") != nil
+    static let hasTabMetalResources: Bool = (LGMetalContext.shared != nil)
 }
 
 private let ngIsWeChatHost: Bool = {
