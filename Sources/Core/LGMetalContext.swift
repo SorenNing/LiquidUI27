@@ -1,6 +1,15 @@
 import Foundation
 import Metal
 import UIKit
+import Darwin
+
+@MainActor
+enum LUI27CaptureState {
+    private static var depth: Int = 0
+    static var isCapturing: Bool { depth > 0 }
+    static func begin() { depth += 1 }
+    static func end() { if depth > 0 { depth -= 1 } }
+}
 
 /// Pure @glass-hq/liquid-glass Metal context (zero legacy Theseus code).
 final class LGMetalContext {
@@ -12,6 +21,22 @@ final class LGMetalContext {
     let glassPipelineState: MTLRenderPipelineState
     let clearEmptyTexture: MTLTexture
 
+    private static func locateMetallibURL() -> URL? {
+        var info = Dl_info()
+        let sym = unsafeBitCast(LGMetalContext.self as AnyObject, to: UnsafeRawPointer.self)
+        if dladdr(sym, &info) != 0, let cname = info.dli_fname {
+            let dylibURL = URL(fileURLWithPath: String(cString: cname))
+            let dir = dylibURL.deletingLastPathComponent()
+            for name in ["LiquidUI27.metallib", "default.metallib"] {
+                let candidate = dir.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else {
@@ -19,9 +44,7 @@ final class LGMetalContext {
         }
 
         let library: MTLLibrary?
-        if let url = Bundle.module.url(forResource: "default", withExtension: "metallib") {
-            library = try? device.makeLibrary(URL: url)
-        } else if let url = Bundle.resourceBundle?.url(forResource: "default", withExtension: "metallib") {
+        if let url = Self.locateMetallibURL() {
             library = try? device.makeLibrary(URL: url)
         } else {
             library = device.makeDefaultLibrary()
