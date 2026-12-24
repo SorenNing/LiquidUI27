@@ -9,6 +9,7 @@ private enum LUI27Assoc {
     static var toolbarHostKey: UInt8 = 0
     static var navBlurKey: UInt8 = 0
     static var panelHostKey: UInt8 = 0
+    static var barBtnGlassKey: UInt8 = 0
 }
 
 private func swizzle(_ cls: AnyClass, _ orig: Selector, _ repl: Selector) {
@@ -58,10 +59,16 @@ final class LUI27Bootstrap: NSObject {
         swizzle(UINavigationBar.self, #selector(UINavigationBar.layoutSubviews), #selector(UINavigationBar.lui27_layoutSubviews))
         swizzle(UINavigationBar.self, #selector(UINavigationBar.didMoveToWindow), #selector(UINavigationBar.lui27_didMoveToWindow))
 
-        // GlassSurface / Menu / ColorPicker panels
-        if let ctxCls = NSClassFromString("_UIContextMenuContainerView") {
-            swizzle(ctxCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_panelDidMoveToWindow))
-            swizzle(ctxCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_panelLayoutSubviews))
+        // GlassSurface / Menu / BarButton / ColorPicker panels
+        for menuClsName in ["_UIContextMenuListView", "_UIPopoverView"] {
+            if let cls = NSClassFromString(menuClsName) {
+                swizzle(cls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_panelDidMoveToWindow))
+                swizzle(cls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_panelLayoutSubviews))
+            }
+        }
+        if let btnCls = NSClassFromString("_UIButtonBarButton") {
+            swizzle(btnCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_barButtonDidMoveToWindow))
+            swizzle(btnCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_barButtonLayoutSubviews))
         }
         swizzle(UIAlertController.self, #selector(UIViewController.viewDidLayoutSubviews), #selector(UIAlertController.lui27_viewDidLayoutSubviews))
         if #available(iOS 14.0, *) {
@@ -131,12 +138,15 @@ private extension UITabBar {
             sub.alpha = 0.0
             sub.isUserInteractionEnabled = false
         }
+        clipsToBounds = false
         bar.isHidden = false
         bringSubviewToFront(bar)
 
         let padX: CGFloat = 16
         let h: CGFloat = 62
-        let yPos = max(2, min(bounds.height - h - 2, (bounds.height - safeAreaInsets.bottom - h) * 0.5))
+        let safeBottom = safeAreaInsets.bottom
+        let availableH = max(h, bounds.height - safeBottom)
+        let yPos = max(-8, (availableH - h) * 0.5)
         let targetFrame = CGRect(x: padX, y: yPos, width: max(120, bounds.width - padX * 2), height: h)
         if bar.frame != targetFrame {
             bar.ngApplyHostFrame(targetFrame)
@@ -445,15 +455,63 @@ private extension UINavigationBar {
     }
 }
 
-// MARK: - Menu / Alert / ColorPicker -> LGGlassPanelView
+// MARK: - Menu / Popover / BarButton / Alert / ColorPicker -> LGGlassPanelView & LGGlassSurface
 
 private extension UIView {
+    @objc func lui27_barButtonDidMoveToWindow() {
+        lui27_barButtonDidMoveToWindow()
+        MainActor.assumeIsolated { lui27_syncBarButtonGlass() }
+    }
+
+    @objc func lui27_barButtonLayoutSubviews() {
+        lui27_barButtonLayoutSubviews()
+        MainActor.assumeIsolated { lui27_syncBarButtonGlass() }
+    }
+
+    @MainActor
+    func lui27_syncBarButtonGlass() {
+        let cfg = LUI27Config.shared
+        guard cfg.enabled, cfg.buttonToolbarEnabled, window != nil,
+              bounds.width >= 20, bounds.height >= 20 else {
+            if let existing = objc_getAssociatedObject(self, &LUI27Assoc.barBtnGlassKey) as? LGGlassSurface {
+                existing.isHidden = true
+            }
+            return
+        }
+        let glass: LGGlassSurface
+        if let existing = objc_getAssociatedObject(self, &LUI27Assoc.barBtnGlassKey) as? LGGlassSurface {
+            glass = existing
+        } else {
+            glass = LGGlassSurface(frame: .zero)
+            glass.cornerRadiusValue = -1
+            glass.excludedBar = self
+            insertSubview(glass, at: 0)
+            objc_setAssociatedObject(self, &LUI27Assoc.barBtnGlassKey, glass, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        let pillH = min(38.0, max(32.0, bounds.height))
+        let pillW = max(pillH, bounds.width + 8.0)
+        let f = CGRect(
+            x: (bounds.width - pillW) * 0.5,
+            y: (bounds.height - pillH) * 0.5,
+            width: pillW,
+            height: pillH
+        )
+        glass.isHidden = false
+        if glass.frame != f {
+            glass.frame = f
+        }
+        glass.renderFrame(forceCapture: false)
+    }
+
     @objc func lui27_panelDidMoveToWindow() {
         lui27_panelDidMoveToWindow()
         MainActor.assumeIsolated {
             let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.menuEnabled, window != nil else { return }
-            let panel = ensureGlassPanel(radius: 14.0)
+            guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
+            let rad = max(13.0, layer.cornerRadius)
+            let panel = ensureGlassPanel(radius: rad)
+            hideNativeBackdropViews(except: panel, depth: 3)
+            panel.frame = bounds
             panel.playOpenAnimation()
         }
     }
@@ -462,9 +520,31 @@ private extension UIView {
         lui27_panelLayoutSubviews()
         MainActor.assumeIsolated {
             let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.menuEnabled, window != nil else { return }
-            let panel = ensureGlassPanel(radius: 14.0)
+            guard cfg.enabled, cfg.menuEnabled, window != nil, !bounds.isEmpty else { return }
+            let rad = max(13.0, layer.cornerRadius)
+            let panel = ensureGlassPanel(radius: rad)
+            hideNativeBackdropViews(except: panel, depth: 3)
             panel.frame = bounds
+        }
+    }
+
+    @MainActor
+    func hideNativeBackdropViews(except panel: UIView, depth: Int) {
+        guard depth > 0 else { return }
+        if backgroundColor != nil && backgroundColor != .clear {
+            backgroundColor = .clear
+        }
+        for sub in subviews {
+            if sub === panel || sub is LGGlassPanelView || sub is LGGlassSurface { continue }
+            let clsName = NSStringFromClass(type(of: sub))
+            if sub is UIVisualEffectView ||
+               clsName.contains("Backdrop") ||
+               clsName.contains("Background") ||
+               clsName.contains("CutoutShadow") {
+                sub.alpha = 0.0
+            } else if clsName.contains("Container") || clsName.contains("Content") || clsName.contains("Platter") {
+                sub.hideNativeBackdropViews(except: panel, depth: depth - 1)
+            }
         }
     }
 
@@ -487,8 +567,9 @@ private extension UIAlertController {
         lui27_viewDidLayoutSubviews()
         MainActor.assumeIsolated {
             let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.surfaceEnabled, view.window != nil else { return }
+            guard cfg.enabled, cfg.surfaceEnabled, view.window != nil, !view.bounds.isEmpty else { return }
             let panel = view.ensureGlassPanel(radius: preferredStyle == .actionSheet ? 22.0 : 28.0)
+            view.hideNativeBackdropViews(except: panel, depth: 4)
             panel.frame = view.bounds
         }
     }
@@ -500,8 +581,9 @@ private extension UIColorPickerViewController {
         lui27_colorPickerLayout()
         MainActor.assumeIsolated {
             let cfg = LUI27Config.shared
-            guard cfg.enabled, cfg.colorPickerEnabled, view.window != nil else { return }
+            guard cfg.enabled, cfg.colorPickerEnabled, view.window != nil, !view.bounds.isEmpty else { return }
             let panel = view.ensureGlassPanel(radius: 26.0)
+            view.hideNativeBackdropViews(except: panel, depth: 3)
             panel.frame = view.bounds
         }
     }

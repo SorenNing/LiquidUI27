@@ -13,7 +13,7 @@ from mkdeb import build_deb
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "com.ning.liquidui27"
 NAME = "LiquidUI27"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 MIN_IOS = "16.0"
 SDK_TOOL = ["xcrun", "--sdk", "iphoneos"]
 
