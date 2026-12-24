@@ -8,8 +8,8 @@ private enum LUI27Assoc {
     static var segHostKey: UInt8 = 0
     static var toolbarHostKey: UInt8 = 0
     static var navBlurKey: UInt8 = 0
+    static var navBtnGlassKey: UInt8 = 0
     static var panelHostKey: UInt8 = 0
-    static var barBtnGlassKey: UInt8 = 0
 }
 
 private func swizzle(_ cls: AnyClass, _ orig: Selector, _ repl: Selector) {
@@ -59,7 +59,7 @@ final class LUI27Bootstrap: NSObject {
         swizzle(UINavigationBar.self, #selector(UINavigationBar.layoutSubviews), #selector(UINavigationBar.lui27_layoutSubviews))
         swizzle(UINavigationBar.self, #selector(UINavigationBar.didMoveToWindow), #selector(UINavigationBar.lui27_didMoveToWindow))
 
-        // GlassSurface / Menu / Popover / BarButton / ColorPicker panels (each class MUST have its own unique replacement selector!)
+        // GlassSurface / Menu / Popover / ColorPicker panels (each class MUST have its own unique replacement selector!)
         if let ctxCls = NSClassFromString("_UIContextMenuListView") {
             swizzle(ctxCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_ctxMenuDidMoveToWindow))
             swizzle(ctxCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_ctxMenuLayoutSubviews))
@@ -68,10 +68,8 @@ final class LUI27Bootstrap: NSObject {
             swizzle(popCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_popoverDidMoveToWindow))
             swizzle(popCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_popoverLayoutSubviews))
         }
-        if let btnCls = NSClassFromString("_UIButtonBarButton") {
-            swizzle(btnCls, #selector(UIView.didMoveToWindow), #selector(UIView.lui27_barButtonDidMoveToWindow))
-            swizzle(btnCls, #selector(UIView.layoutSubviews), #selector(UIView.lui27_barButtonLayoutSubviews))
-        }
+        // Navigation bar & toolbar buttons are rendered via a single non-occluding LGToolbarGlassView host
+        // placed strictly below _UINavigationBarContentView / _UIToolbarContentView (never inside _UIButtonBarButton).
         swizzle(UIAlertController.self, #selector(UIViewController.viewDidLayoutSubviews), #selector(UIAlertController.lui27_viewDidLayoutSubviews))
         if #available(iOS 14.0, *) {
             swizzle(UIColorPickerViewController.self, #selector(UIViewController.viewDidLayoutSubviews), #selector(UIColorPickerViewController.lui27_colorPickerLayout))
@@ -440,36 +438,79 @@ private extension UIToolbar {
             if let existing = objc_getAssociatedObject(self, &LUI27Assoc.toolbarHostKey) as? LGToolbarGlassView {
                 existing.isHidden = true
             }
+            for sub in subviews where NSStringFromClass(type(of: sub)).contains("BarBackground") {
+                sub.alpha = 1.0
+            }
             return
         }
+        let contentView = subviews.first(where: { NSStringFromClass(type(of: $0)).contains("ToolbarContentView") }) ?? self
         let tv: LGToolbarGlassView
         if let existing = objc_getAssociatedObject(self, &LUI27Assoc.toolbarHostKey) as? LGToolbarGlassView {
             tv = existing
         } else {
-            tv = LGToolbarGlassView(frame: .zero)
+            tv = LGToolbarGlassView(kind: .toolbar)
             tv.excludedBar = self
-            insertSubview(tv, at: 0)
             objc_setAssociatedObject(self, &LUI27Assoc.toolbarHostKey, tv, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        if contentView !== self {
+            if tv.superview !== self {
+                insertSubview(tv, belowSubview: contentView)
+            } else if let tvIdx = subviews.firstIndex(of: tv), let cvIdx = subviews.firstIndex(of: contentView), tvIdx > cvIdx {
+                insertSubview(tv, belowSubview: contentView)
+            }
+        } else if tv.superview !== self {
+            insertSubview(tv, at: 0)
+        } else if subviews.first !== tv {
+            sendSubviewToBack(tv)
         }
         for sub in subviews where NSStringFromClass(type(of: sub)).contains("BarBackground") {
             sub.alpha = 0.0
         }
-        tv.isHidden = false
-        tv.frame = CGRect(x: 10, y: 2, width: max(44, bounds.width - 20), height: max(36, bounds.height - safeAreaInsets.bottom - 4))
+        let targetFrame: CGRect
+        if contentView !== self && !contentView.frame.isEmpty {
+            targetFrame = contentView.frame
+        } else {
+            targetFrame = CGRect(x: 0, y: 0, width: bounds.width, height: max(44, bounds.height - safeAreaInsets.bottom))
+        }
+        if tv.frame != targetFrame {
+            tv.frame = targetFrame
+        }
+        let pills = LGToolbarGlassView.computePillRects(in: contentView, hostSpace: tv, kind: .toolbar)
+        if pills.isEmpty {
+            let fallbackH = min(44.0, max(36.0, targetFrame.height - 6.0))
+            let fallbackRect = CGRect(
+                x: 10.0,
+                y: max(2.0, (targetFrame.height - fallbackH) * 0.5),
+                width: max(44.0, targetFrame.width - 20.0),
+                height: fallbackH
+            )
+            tv.updatePillRects([fallbackRect])
+        } else {
+            tv.updatePillRects(pills)
+        }
     }
 }
 
-// MARK: - UINavigationBar -> LGProgressiveBlurView
+// MARK: - UINavigationBar -> LGProgressiveBlurView & LGToolbarGlassView (NavBar Buttons)
 
 private extension UINavigationBar {
     @objc func lui27_didMoveToWindow() {
         lui27_didMoveToWindow()
-        MainActor.assumeIsolated { lui27_syncNavBlur() }
+        MainActor.assumeIsolated {
+            lui27_syncNavBlur()
+            lui27_syncNavBarButtons()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.lui27_syncNavBarButtons()
+            }
+        }
     }
 
     @objc func lui27_layoutSubviews() {
         lui27_layoutSubviews()
-        MainActor.assumeIsolated { lui27_syncNavBlur() }
+        MainActor.assumeIsolated {
+            lui27_syncNavBlur()
+            lui27_syncNavBarButtons()
+        }
     }
 
     @MainActor
@@ -478,6 +519,9 @@ private extension UINavigationBar {
         guard cfg.enabled, cfg.progressiveBlurEnabled, window != nil, !bounds.isEmpty else {
             if let existing = objc_getAssociatedObject(self, &LUI27Assoc.navBlurKey) as? LGProgressiveBlurView {
                 existing.isHidden = true
+            }
+            for sub in subviews where NSStringFromClass(type(of: sub)).contains("BarBackground") {
+                sub.alpha = 1.0
             }
             return
         }
@@ -497,55 +541,48 @@ private extension UINavigationBar {
         pb.isHidden = false
         pb.frame = CGRect(x: 0, y: -topPad, width: bounds.width, height: bounds.height + topPad + 14)
     }
-}
-
-// MARK: - Menu / Popover / BarButton / Alert / ColorPicker -> LGGlassPanelView & LGGlassSurface
-
-private extension UIView {
-    @objc func lui27_barButtonDidMoveToWindow() {
-        lui27_barButtonDidMoveToWindow()
-        MainActor.assumeIsolated { lui27_syncBarButtonGlass() }
-    }
-
-    @objc func lui27_barButtonLayoutSubviews() {
-        lui27_barButtonLayoutSubviews()
-        MainActor.assumeIsolated { lui27_syncBarButtonGlass() }
-    }
 
     @MainActor
-    func lui27_syncBarButtonGlass() {
+    func lui27_syncNavBarButtons() {
         let cfg = LUI27Config.shared
-        guard cfg.enabled, cfg.buttonToolbarEnabled, window != nil,
-              bounds.width >= 20, bounds.height >= 20 else {
-            if let existing = objc_getAssociatedObject(self, &LUI27Assoc.barBtnGlassKey) as? LGGlassSurface {
+        guard cfg.enabled, cfg.buttonToolbarEnabled, window != nil, !bounds.isEmpty else {
+            if let existing = objc_getAssociatedObject(self, &LUI27Assoc.navBtnGlassKey) as? LGToolbarGlassView {
                 existing.isHidden = true
             }
             return
         }
-        let glass: LGGlassSurface
-        if let existing = objc_getAssociatedObject(self, &LUI27Assoc.barBtnGlassKey) as? LGGlassSurface {
-            glass = existing
+        guard let contentView = subviews.first(where: { NSStringFromClass(type(of: $0)).contains("NavigationBarContentView") }),
+              !contentView.isHidden, contentView.alpha > 0.05, !contentView.frame.isEmpty else {
+            if let existing = objc_getAssociatedObject(self, &LUI27Assoc.navBtnGlassKey) as? LGToolbarGlassView {
+                existing.isHidden = true
+            }
+            return
+        }
+        let host: LGToolbarGlassView
+        if let existing = objc_getAssociatedObject(self, &LUI27Assoc.navBtnGlassKey) as? LGToolbarGlassView {
+            host = existing
         } else {
-            glass = LGGlassSurface(frame: .zero)
-            glass.cornerRadiusValue = -1
-            glass.excludedBar = self
-            insertSubview(glass, at: 0)
-            objc_setAssociatedObject(self, &LUI27Assoc.barBtnGlassKey, glass, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            host = LGToolbarGlassView(kind: .navigationBar)
+            host.excludedBar = self
+            objc_setAssociatedObject(self, &LUI27Assoc.navBtnGlassKey, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
-        let pillH = min(38.0, max(32.0, bounds.height))
-        let pillW = max(pillH, bounds.width + 8.0)
-        let f = CGRect(
-            x: (bounds.width - pillW) * 0.5,
-            y: (bounds.height - pillH) * 0.5,
-            width: pillW,
-            height: pillH
-        )
-        glass.isHidden = false
-        if glass.frame != f {
-            glass.frame = f
+        // Strictly keep glass host BELOW _UINavigationBarContentView so titles, icons & back arrows are NEVER covered
+        if host.superview !== self {
+            insertSubview(host, belowSubview: contentView)
+        } else if let hIdx = subviews.firstIndex(of: host), let cIdx = subviews.firstIndex(of: contentView), hIdx > cIdx {
+            insertSubview(host, belowSubview: contentView)
         }
-        glass.renderFrame(forceCapture: false)
+        if host.frame != contentView.frame {
+            host.frame = contentView.frame
+        }
+        let pills = LGToolbarGlassView.computePillRects(in: contentView, hostSpace: host, kind: .navigationBar)
+        host.updatePillRects(pills)
     }
+}
+
+// MARK: - Menu / Popover / Alert / ColorPicker -> LGGlassPanelView
+
+private extension UIView {
 
     @objc func lui27_ctxMenuDidMoveToWindow() {
         lui27_ctxMenuDidMoveToWindow()

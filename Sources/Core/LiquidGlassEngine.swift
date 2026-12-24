@@ -432,9 +432,16 @@ final class LGRendererBridge {
         let viewH = max(1.0, viewSizePx.y / safeScale)
         let innerW = max(1.0, viewW - 2.0 * Float(paddingPt.x))
         let innerH = max(1.0, viewH - 2.0 * Float(paddingPt.y))
-        let shortSide: Float = (mergeShapes.count == 1)
-            ? Float(max(1.0, min(mergeShapes[0].frame.width, mergeShapes[0].frame.height)))
-            : min(innerW, innerH)
+        let shortSide: Float
+        if !mergeShapes.isEmpty {
+            var m = Float.greatestFiniteMagnitude
+            for sh in mergeShapes {
+                m = min(m, Float(max(1.0, min(sh.frame.width, sh.frame.height))))
+            }
+            shortSide = m.isFinite ? m : min(innerW, innerH)
+        } else {
+            shortSide = min(innerW, innerH)
+        }
 
         // Resolve appearance mode from user settings (Auto / Light / Dark)
         let appearanceRaw = LUI27Config.shared.appearanceMode
