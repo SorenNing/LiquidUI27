@@ -46,14 +46,17 @@ final class LGMetalContext {
         let library: MTLLibrary?
         if let url = Self.locateMetallibURL() {
             library = try? device.makeLibrary(URL: url)
+            LUI27Note("metallib-url", "\(url.path) ok=\(library != nil)")
         } else {
             library = device.makeDefaultLibrary()
+            LUI27Note("metallib-default", "ok=\(library != nil)")
         }
 
         guard let lib = library,
               let vert = lib.makeFunction(name: "lgVertexPassthrough"),
               let blurFrag = lib.makeFunction(name: "lgBlurPyramidFragment"),
               let glassFrag = lib.makeFunction(name: "lgGlassFragment") else {
+            LUI27Note("metallib-FAIL", "missing shader functions")
             return nil
         }
 

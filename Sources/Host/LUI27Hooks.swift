@@ -14,12 +14,16 @@ private enum LUI27Assoc {
 
 private func swizzle(_ cls: AnyClass, _ orig: Selector, _ repl: Selector) {
     guard let m1 = class_getInstanceMethod(cls, orig),
-          let m2 = class_getInstanceMethod(cls, repl) else { return }
+          let m2 = class_getInstanceMethod(cls, repl) else {
+        LUI27Note("swizzle-miss", "\(NSStringFromClass(cls)).\(NSStringFromSelector(orig))")
+        return
+    }
     if class_addMethod(cls, orig, method_getImplementation(m2), method_getTypeEncoding(m2)) {
         class_replaceMethod(cls, repl, method_getImplementation(m1), method_getTypeEncoding(m1))
     } else {
         method_exchangeImplementations(m1, m2)
     }
+    LUI27Note("swizzle-ok", "\(NSStringFromClass(cls)).\(NSStringFromSelector(orig))")
 }
 
 @objc(LUI27Bootstrap)
@@ -553,6 +557,7 @@ private extension UIView {
         if let existing = objc_getAssociatedObject(self, &LUI27Assoc.panelHostKey) as? LGGlassPanelView {
             return existing
         }
+        LUI27Note("attach-panel", "\(NSStringFromClass(type(of: self))) frame=\(NSCoder.string(for: bounds)) r=\(radius)")
         let panel = LGGlassPanelView(frame: bounds)
         panel.cornerRadiusPt = radius
         panel.excludedHost = self
