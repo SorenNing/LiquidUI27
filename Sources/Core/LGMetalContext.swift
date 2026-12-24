@@ -26,6 +26,8 @@ final class LGMetalContext {
     let blurPipelineState: MTLRenderPipelineState
     let glassPipelineState: MTLRenderPipelineState
     let clearEmptyTexture: MTLTexture
+    let lightThemeTransitionTexture: MTLTexture
+    let darkThemeTransitionTexture: MTLTexture
 
     private static func makeSolidTexture(device: MTLDevice, bgra: UInt32) -> MTLTexture? {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -93,7 +95,9 @@ final class LGMetalContext {
 
         guard let blurPSO = try? device.makeRenderPipelineState(descriptor: blurDesc),
               let glassPSO = try? device.makeRenderPipelineState(descriptor: glassDesc),
-              let emptyTex = Self.makeSolidTexture(device: device, bgra: 0x00000000) else {
+              let emptyTex = Self.makeSolidTexture(device: device, bgra: 0x00000000),
+              let lightTransTex = Self.makeSolidTexture(device: device, bgra: 0xFFF5F5F7),
+              let darkTransTex = Self.makeSolidTexture(device: device, bgra: 0xFF141416) else {
             return nil
         }
 
@@ -102,6 +106,8 @@ final class LGMetalContext {
         self.blurPipelineState = blurPSO
         self.glassPipelineState = glassPSO
         self.clearEmptyTexture = emptyTex
+        self.lightThemeTransitionTexture = lightTransTex
+        self.darkThemeTransitionTexture = darkTransTex
     }
 }
 

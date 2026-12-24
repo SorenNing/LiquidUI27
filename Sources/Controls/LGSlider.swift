@@ -222,7 +222,7 @@ final class LGSlider: UIView {
         guard window != nil else { return }
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(onTick(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTimestamp = 0

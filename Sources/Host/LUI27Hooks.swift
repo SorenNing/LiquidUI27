@@ -432,15 +432,35 @@ private extension UIToolbar {
     }
 
     @MainActor
+    private func lui27_findNavController() -> UINavigationController? {
+        var r: UIResponder? = next
+        while let cur = r {
+            if let nc = cur as? UINavigationController { return nc }
+            if let vc = cur as? UIViewController, let nc = vc.navigationController { return nc }
+            r = cur.next
+        }
+        return nil
+    }
+
+    @MainActor
+    private func lui27_hideBarBackgrounds(_ hide: Bool) {
+        for sub in subviews {
+            let cls = NSStringFromClass(type(of: sub))
+            if cls.contains("BarBackground") || cls.contains("BackgroundShadow") {
+                sub.alpha = hide ? 0.0 : 1.0
+                sub.isHidden = hide
+            }
+        }
+    }
+
+    @MainActor
     func lui27_syncToolbar() {
         let cfg = LUI27Config.shared
         guard cfg.enabled, cfg.buttonToolbarEnabled, window != nil, !bounds.isEmpty else {
             if let existing = objc_getAssociatedObject(self, &LUI27Assoc.toolbarHostKey) as? LGToolbarGlassView {
                 existing.isHidden = true
             }
-            for sub in subviews where NSStringFromClass(type(of: sub)).contains("BarBackground") {
-                sub.alpha = 1.0
-            }
+            lui27_hideBarBackgrounds(false)
             return
         }
         let contentView = subviews.first(where: { NSStringFromClass(type(of: $0)).contains("ToolbarContentView") }) ?? self
@@ -450,8 +470,23 @@ private extension UIToolbar {
         } else {
             tv = LGToolbarGlassView(kind: .toolbar)
             tv.excludedBar = self
+            tv.onPeriodicResync = { [weak self] in
+                self?.lui27_syncToolbar()
+            }
             objc_setAssociatedObject(self, &LUI27Assoc.toolbarHostKey, tv, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
+        if let coord = lui27_findNavController()?.transitionCoordinator {
+            tv.setTransitionSuspended(true)
+            coord.animate(alongsideTransition: nil) { [weak self, weak tv] _ in
+                MainActor.assumeIsolated {
+                    tv?.setTransitionSuspended(false)
+                    self?.lui27_syncToolbar()
+                }
+            }
+            return
+        }
+        tv.setTransitionSuspended(false)
+
         if contentView !== self {
             if tv.superview !== self {
                 insertSubview(tv, belowSubview: contentView)
@@ -463,9 +498,8 @@ private extension UIToolbar {
         } else if subviews.first !== tv {
             sendSubviewToBack(tv)
         }
-        for sub in subviews where NSStringFromClass(type(of: sub)).contains("BarBackground") {
-            sub.alpha = 0.0
-        }
+        lui27_hideBarBackgrounds(true)
+
         let targetFrame: CGRect
         if contentView !== self && !contentView.frame.isEmpty {
             targetFrame = contentView.frame
@@ -476,24 +510,24 @@ private extension UIToolbar {
             tv.frame = targetFrame
         }
         let pills = LGToolbarGlassView.computePillRects(in: contentView, hostSpace: tv, kind: .toolbar)
-        if pills.isEmpty {
-            let fallbackH = min(44.0, max(36.0, targetFrame.height - 6.0))
-            let fallbackRect = CGRect(
-                x: 10.0,
-                y: max(2.0, (targetFrame.height - fallbackH) * 0.5),
-                width: max(44.0, targetFrame.width - 20.0),
-                height: fallbackH
-            )
-            tv.updatePillRects([fallbackRect])
-        } else {
-            tv.updatePillRects(pills)
-        }
+        tv.updatePillRects(pills)
     }
 }
 
 // MARK: - UINavigationBar -> LGProgressiveBlurView & LGToolbarGlassView (NavBar Buttons)
 
 private extension UINavigationBar {
+    @MainActor
+    private func lui27_findNavController() -> UINavigationController? {
+        var r: UIResponder? = next
+        while let cur = r {
+            if let nc = cur as? UINavigationController { return nc }
+            if let vc = cur as? UIViewController, let nc = vc.navigationController { return nc }
+            r = cur.next
+        }
+        return nil
+    }
+
     @objc func lui27_didMoveToWindow() {
         lui27_didMoveToWindow()
         MainActor.assumeIsolated {
@@ -569,6 +603,20 @@ private extension UINavigationBar {
             }
             objc_setAssociatedObject(self, &LUI27Assoc.navBtnGlassKey, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
+
+        // Cleanly hide glass capsules during interactive swipe-back / push transitions so they never ghost or flicker
+        if let coord = lui27_findNavController()?.transitionCoordinator {
+            host.setTransitionSuspended(true)
+            coord.animate(alongsideTransition: nil) { [weak self, weak host] _ in
+                MainActor.assumeIsolated {
+                    host?.setTransitionSuspended(false)
+                    self?.lui27_syncNavBarButtons()
+                }
+            }
+            return
+        }
+        host.setTransitionSuspended(false)
+
         // Strictly keep glass host BELOW _UINavigationBarContentView so titles, icons & back arrows are NEVER covered
         if host.superview !== self {
             insertSubview(host, belowSubview: contentView)
@@ -578,7 +626,13 @@ private extension UINavigationBar {
         if host.frame != contentView.frame {
             host.frame = contentView.frame
         }
-        let pills = LGToolbarGlassView.computePillRects(in: contentView, hostSpace: host, kind: .navigationBar)
+        let largeTitleVisible = LGToolbarGlassView.hasVisibleLargeTitle(in: self)
+        let pills = LGToolbarGlassView.computePillRects(
+            in: contentView,
+            hostSpace: host,
+            kind: .navigationBar,
+            suppressInlineTitle: largeTitleVisible
+        )
         host.updatePillRects(pills)
     }
 }

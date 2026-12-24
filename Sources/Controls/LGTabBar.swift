@@ -280,7 +280,7 @@ final class LGTabBar: UIView {
         applyItemColors()
         updateLayoutFromPhysics()
         CATransaction.commit()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { [weak self] in
             guard let self, self.window != nil else { return }
             self.invalidateBackground()
             self.updateLayoutFromPhysics()
@@ -607,7 +607,7 @@ final class LGTabBar: UIView {
         guard window != nil else { return }
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(stepFrame(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTimestamp = 0
@@ -664,7 +664,7 @@ final class LGTabBar: UIView {
 
         let stillMoving = xMoving || flexMoving || sMoving || gMoving || driftMoving || isHeld || isLanding || lensSizeSpring.target == 1.0
         if stillMoving {
-            displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             updateLayoutFromPhysics()
         } else {
             if let deferred = pendingDeferredIndex {
@@ -672,11 +672,9 @@ final class LGTabBar: UIView {
                 _ = ngActivateNative?(deferred)
             }
             ngOnInteractionEnded?()
-            if now - lastIdleRefresh >= (1.0 / 6.0) {
-                lastIdleRefresh = now
-                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 6, maximum: 10, preferred: 6)
-                updateLayoutFromPhysics()
-            }
+            // Physics settled; global 120Hz LGGlobalBackdropLoop keeps backgroundGlassView live with zero residue
+            updateLayoutFromPhysics()
+            stopDisplayLink()
         }
     }
 
@@ -938,7 +936,7 @@ final class LGSearchGlassButton: UIView {
         guard window != nil else { return }
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(stepFlex(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTimestamp = 0

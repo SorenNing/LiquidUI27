@@ -2,12 +2,72 @@ import UIKit
 import QuartzCore
 import Metal
 
+/// Global 120Hz display loop driving live, zero-residue backdrop updates for ALL active LGGlassSurface instances
+/// across every control (TabBar, NavBar, Toolbar, Button, Switch, Slider, Segmented, Menu, Alert, ColorPicker).
+@MainActor
+private final class LGGlobalBackdropLoop: NSObject {
+    static let shared = LGGlobalBackdropLoop()
+    private var displayLink: CADisplayLink?
+    private var scrollFlowUntil: CFTimeInterval = 0
+
+    func ensureRunning() {
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(onTick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        displayLink?.isPaused = false
+    }
+
+    func notifyScrollOrMotion(duration: CFTimeInterval = 1.2) {
+        let target = CACurrentMediaTime() + duration
+        if target > scrollFlowUntil { scrollFlowUntil = target }
+        ensureRunning()
+    }
+
+    var isInScrollFlow: Bool {
+        RunLoop.current.currentMode == .tracking || CACurrentMediaTime() < scrollFlowUntil
+    }
+
+    @objc private func onTick(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        if RunLoop.current.currentMode == .tracking {
+            scrollFlowUntil = now + 1.2
+        }
+        let activeFlow = (now < scrollFlowUntil)
+        let surfaces = LGGlassSurface.allActiveSurfaces()
+        var anyVisible = false
+        for s in surfaces {
+            guard s.window != nil, !s.isHidden, s.alpha > 0.005, !s.bounds.isEmpty,
+                  s.superview?.isHidden != true, (s.superview?.alpha ?? 1.0) > 0.005 else { continue }
+            anyVisible = true
+            // Lens surfaces are driven directly by their owning control's 120Hz physics loop
+            if s.isLens || !s.autoLiveBackdrop { continue }
+            // During scroll/deceleration: refresh every single 120Hz frame so background flows cleanly with zero residue.
+            // At rest: refresh at 30Hz so videos/animations/transitions passing behind glass never leave stale frames.
+            if activeFlow {
+                s.renderFrame(forceCapture: false, inScrollFlow: true)
+            } else if (now - s.lastRenderTimestamp) >= (1.0 / 30.0) {
+                s.renderFrame(forceCapture: false, inScrollFlow: false)
+            }
+        }
+        if !anyVisible {
+            displayLink?.isPaused = true
+        }
+    }
+}
+
 /// Pure 1:1 @glass-hq/liquid-glass surface & GlassGroup Metal view.
 /// Supports true 1:1 renderer.ts surface.output chaining: a lens over a glass bar
 /// refracts the rendered glass bar output texture directly (never raw page backdrop, never fake solid fill).
 @MainActor
 final class LGGlassSurface: UIView {
     private static let activeSurfaces = NSHashTable<LGGlassSurface>.weakObjects()
+
+    static func allActiveSurfaces() -> [LGGlassSurface] {
+        activeSurfaces.allObjects
+    }
 
     static func refreshAllActive() {
         for s in activeSurfaces.allObjects {
@@ -25,8 +85,13 @@ final class LGGlassSurface: UIView {
     private var cachedBackdrop: MTLTexture?
     private var cachedContent: MTLTexture?
     private var lastCaptureTime: CFTimeInterval = 0
+    private(set) var lastRenderTimestamp: CFTimeInterval = 0
+    private var themeTransitionUntil: CFTimeInterval = 0
     private(set) var lastCapturedWinRect: CGRect = .zero
     private(set) var lastResolvedDark: Bool = false
+
+    /// Enables global 120Hz zero-residue live backdrop flow for this surface
+    var autoLiveBackdrop: Bool = true
 
     // 1:1 renderer.ts `surface.output`: rendered glass output kept for a lens lying over this surface
     var keepOutputTexture: Bool = false
@@ -86,6 +151,7 @@ final class LGGlassSurface: UIView {
         super.didMoveToWindow()
         if let scale = window?.screen.scale {
             metalLayer.contentsScale = scale
+            LGGlobalBackdropLoop.shared.notifyScrollOrMotion(duration: 0.6)
             invalidateBackdrop()
         }
     }
@@ -93,18 +159,19 @@ final class LGGlassSurface: UIView {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            // During iOS's ~0.28s cross-dissolve when toggling Dark/Light mode, underlying scrollviews
+            // still contain old-theme pixels. Use clean new-theme transition backdrop immediately (zero flash),
+            // then seamlessly resume live backdrop capture once the system cross-dissolve finishes.
+            themeTransitionUntil = CACurrentMediaTime() + 0.30
             cachedBackdrop = nil
             lastCaptureTime = 0
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            renderFrame(forceCapture: true)
+            renderFrame(forceCapture: false)
             CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.33) { [weak self] in
                 guard let self, self.window != nil, !self.isHidden else { return }
-                self.invalidateBackdrop()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
-                guard let self, self.window != nil, !self.isHidden else { return }
+                self.themeTransitionUntil = 0
                 self.invalidateBackdrop()
             }
         }
@@ -128,6 +195,7 @@ final class LGGlassSurface: UIView {
     }
 
     var continuousUpdate: Bool = false
+    var usedHeavyCapture: Bool { backdropCapturer.lastUsedGPUHierarchy }
 
     func pauseRendering() {
         cachedBackdrop = nil
@@ -157,13 +225,14 @@ final class LGGlassSurface: UIView {
         return outputTexture
     }
 
-    func renderFrame(forceCapture: Bool = false) {
+    func renderFrame(forceCapture: Bool = false, inScrollFlow: Bool = false) {
         guard let ctx = LGMetalContext.shared,
               let win = window,
               !isHidden, alpha > 0.005,
               !bounds.isEmpty else {
             return
         }
+        lastRenderTimestamp = CACurrentMediaTime()
 
         let scale = win.screen.scale
         let layerFrame = bounds.insetBy(dx: -paddingPt, dy: -paddingPt)
@@ -178,10 +247,7 @@ final class LGGlassSurface: UIView {
             CATransaction.commit()
         }
 
-        let effectiveStyle = (traitCollection.userInterfaceStyle != .unspecified)
-            ? traitCollection.userInterfaceStyle
-            : win.traitCollection.userInterfaceStyle
-        let systemDark = (effectiveStyle == .dark)
+        let systemDark = (win.traitCollection.userInterfaceStyle == .dark)
         let now = CACurrentMediaTime()
         let winRect = convert(layerFrame, to: win)
 
@@ -254,32 +320,6 @@ final class LGGlassSurface: UIView {
                 cachedContent = nil
             }
         } else {
-            let minInterval: CFTimeInterval = backdropCapturer.lastUsedGPUHierarchy ? (1.0 / 8.0) : (1.0 / 12.0)
-            let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= minInterval
-            if needCapture {
-                var excluded: [UIView] = [self]
-                if !isLens, let sv = superview { excluded.append(sv) }
-                if let bar = excludedBar { excluded.append(bar) }
-                excluded.append(contentsOf: extraExcludedViews)
-
-                let captureScale = isLens ? min(scale, 1.5) : 0.4
-                var sampledDarkness: Float = detectedDarkness
-                if let tex = backdropCapturer.captureWindowBackdrop(
-                    window: win,
-                    regionInWindow: winRect,
-                    scale: captureScale,
-                    excluding: excluded,
-                    device: ctx.device,
-                    darkHint: systemDark,
-                    outDarkness: &sampledDarkness
-                ) {
-                    cachedBackdrop = tex
-                    lastCapturedWinRect = winRect
-                    detectedDarkness = sampledDarkness
-                    lastCaptureTime = now
-                }
-            }
-
             let appMode = LUI27Config.shared.appearanceMode
             if appMode == LGAppearanceMode.light.rawValue {
                 isDark = false
@@ -292,6 +332,46 @@ final class LGGlassSurface: UIView {
             if !isLens && lastReportedDark != isDark {
                 lastReportedDark = isDark
                 onToneChanged?(isDark)
+            }
+
+            if now < themeTransitionUntil {
+                cachedBackdrop = isDark ? ctx.darkThemeTransitionTexture : ctx.lightThemeTransitionTexture
+                lastCapturedWinRect = winRect
+                detectedDarkness = isDark ? 0.92 : 0.05
+            } else {
+                let activeFlow = inScrollFlow || LGGlobalBackdropLoop.shared.isInScrollFlow
+                let minInterval: CFTimeInterval
+                if backdropCapturer.lastUsedGPUHierarchy {
+                    // Metal-layer subtrees (e.g. Photos): 60Hz during scroll flow, 20Hz at rest
+                    minInterval = activeFlow ? (1.0 / 60.0) : (1.0 / 20.0)
+                } else {
+                    // Fast CA subtrees (<0.4ms at 0.35x): full 120Hz every frame during scroll flow, 30Hz at rest
+                    minInterval = activeFlow ? 0.0 : (1.0 / 30.0)
+                }
+                let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= minInterval
+                if needCapture {
+                    var excluded: [UIView] = [self]
+                    if !isLens, let sv = superview { excluded.append(sv) }
+                    if let bar = excludedBar { excluded.append(bar) }
+                    excluded.append(contentsOf: extraExcludedViews)
+
+                    let captureScale = isLens ? min(scale, 1.5) : 0.35
+                    var sampledDarkness: Float = detectedDarkness
+                    if let tex = backdropCapturer.captureWindowBackdrop(
+                        window: win,
+                        regionInWindow: winRect,
+                        scale: captureScale,
+                        excluding: excluded,
+                        device: ctx.device,
+                        darkHint: isDark,
+                        outDarkness: &sampledDarkness
+                    ) {
+                        cachedBackdrop = tex
+                        lastCapturedWinRect = winRect
+                        detectedDarkness = sampledDarkness
+                        lastCaptureTime = now
+                    }
+                }
             }
 
             if isLens, let srcView = contentSourceView {
