@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key>
+	<string>LiquidUI27</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>总开关与光学材质</string>
+			<key>footerText</key>
+			<string>1:1 移植 @glass-hq/liquid-glass Metal 光学与物理引擎，仅接管 App 内 UIKit 控件，不触碰桌面/通知/控制中心。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>Enabled</string>
+			<key>label</key>
+			<string>启用 LiquidUI27</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>MaterialMode</string>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+			<key>validTitles</key>
+			<array>
+				<string>常规 Regular</string>
+				<string>透明 Clear</string>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>AppearanceMode</string>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+			<key>validTitles</key>
+			<array>
+				<string>自动</string>
+				<string>浅色</string>
+				<string>深色</string>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>FingerGlowEnabled</string>
+			<key>label</key>
+			<string>指尖跟随光斑</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>对应控件模块（全部 1:1 原版）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>TabBarEnabled</string>
+			<key>label</key>
+			<string>标签栏 TabBar</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>SwitchEnabled</string>
+			<key>label</key>
+			<string>开关 Switch</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>SliderEnabled</string>
+			<key>label</key>
+			<string>滑块 Slider</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>SegmentedEnabled</string>
+			<key>label</key>
+			<string>分段控件 Segmented</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>ButtonToolbarEnabled</string>
+			<key>label</key>
+			<string>按钮与工具栏 Button &amp; Toolbar</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>MenuEnabled</string>
+			<key>label</key>
+			<string>菜单 Menu</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>SurfaceEnabled</string>
+			<key>label</key>
+			<string>表面与弹窗 Surface</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>ProgressiveBlurEnabled</string>
+			<key>label</key>
+			<string>渐进模糊 ProgressiveBlur</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>ColorPickerEnabled</string>
+			<key>label</key>
+			<string>颜色选择器 ColorPicker</string>
+		</dict>
+	</array>
+</dict>
+</plist>
