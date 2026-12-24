@@ -185,9 +185,13 @@ final class LGTextureCapturer {
                 if sub.clipsToBounds || sub.layer.masksToBounds {
                     ctx.clip(to: frameInWin)
                 }
-                if let bg = sub.backgroundColor, bg != .clear, bg.cgColor.alpha > 0.01 {
-                    ctx.setFillColor(bg.cgColor)
-                    ctx.fill(frameInWin)
+                if let bg = sub.backgroundColor, bg != .clear {
+                    let effectiveTrait = (sub.traitCollection.userInterfaceStyle == .unspecified) ? window.traitCollection : sub.traitCollection
+                    let resolvedCG = bg.resolvedColor(with: effectiveTrait).cgColor
+                    if resolvedCG.alpha > 0.01 {
+                        ctx.setFillColor(resolvedCG)
+                        ctx.fill(frameInWin)
+                    }
                 }
                 if drawSubtreesExcluding(
                     root: sub,
@@ -287,7 +291,7 @@ final class LGTextureCapturer {
 
                 let fallbackBg: UIColor = darkHint ? UIColor(white: 0.08, alpha: 1) : UIColor(white: 0.96, alpha: 1)
                 let bg = (window.backgroundColor != nil && window.backgroundColor != .clear) ? window.backgroundColor! : fallbackBg
-                ctx.setFillColor(bg.cgColor)
+                ctx.setFillColor(bg.resolvedColor(with: window.traitCollection).cgColor)
                 ctx.fill(regionInWindow)
 
                 drewViaSubtrees = drawSubtreesExcluding(

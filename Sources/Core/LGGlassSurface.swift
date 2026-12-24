@@ -93,17 +93,17 @@ final class LGGlassSurface: UIView {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
-            // Defer backdrop re-capture until UIKit finishes painting the underlying views in the new theme,
-            // preventing a 1-frame flash where the new glass recipe samples the old theme's page pixels.
             cachedBackdrop = nil
             lastCaptureTime = 0
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            metalLayer.presentsWithTransaction = true
             renderFrame(forceCapture: true)
-            metalLayer.presentsWithTransaction = false
             CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                guard let self, self.window != nil, !self.isHidden else { return }
+                self.invalidateBackdrop()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
                 guard let self, self.window != nil, !self.isHidden else { return }
                 self.invalidateBackdrop()
             }
