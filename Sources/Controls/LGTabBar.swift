@@ -551,9 +551,9 @@ final class LGTabBar: UIView {
             let maxX = bounds.width - half
             let clampedX: CGFloat
             if raw < minX {
-                clampedX = minX - CGFloat(lgBand(Float(minX - raw), limit: 12.0))
+                clampedX = minX - CGFloat(lgBand(Float(minX - raw)))
             } else if raw > maxX {
-                clampedX = maxX + CGFloat(lgBand(Float(raw - maxX), limit: 12.0))
+                clampedX = maxX + CGFloat(lgBand(Float(raw - maxX)))
             } else {
                 clampedX = raw
             }
