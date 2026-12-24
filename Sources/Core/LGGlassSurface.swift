@@ -210,7 +210,7 @@ final class LGGlassSurface: UIView {
                 if let bar = excludedBar { excluded.append(bar) }
                 excluded.append(contentsOf: extraExcludedViews)
 
-                let captureScale = min(scale, isLens ? min(scale, 2.0) : 1.0)
+                let captureScale = isLens ? min(scale, 1.5) : 0.5
                 var sampledDarkness: Float = detectedDarkness
                 if let tex = backdropCapturer.captureWindowBackdrop(
                     window: win,

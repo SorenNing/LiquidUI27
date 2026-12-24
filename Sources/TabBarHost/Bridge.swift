@@ -1327,12 +1327,7 @@ private struct TabData: Equatable {
                 btn.alpha = glass.alpha
                 btn.isUserInteractionEnabled = glass.isUserInteractionEnabled
             }
-            let baseInGlass = CGRect(
-                x: sFrame.minX - frame.minX,
-                y: sFrame.minY - frame.minY,
-                width: sFrame.width,
-                height: sFrame.height
-            )
+            let baseInGlass = glass.convert(sFrame, from: hostParent)
             let deformed = btn.currentDeformedRect(restingFrame: baseInGlass)
             glass.ngSetMergedSearchRect(deformed, light: nil, searchView: btn)
             CATransaction.commit()

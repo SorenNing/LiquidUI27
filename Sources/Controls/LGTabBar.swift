@@ -235,7 +235,7 @@ final class LGTabBar: UIView {
         addSubview(tintedRow)
 
         lensSurface.isLens = true
-        lensSurface.skipWindowBackdropForLens = true
+        lensSurface.skipWindowBackdropForLens = false
         lensSurface.cornerRadiusValue = -1
         lensSurface.sharedBackdropSurface = backgroundGlassView
         lensSurface.contentSourceView = tintedRow
@@ -471,7 +471,8 @@ final class LGTabBar: UIView {
         super.layoutSubviews()
         guard !bounds.isEmpty else { return }
 
-        backgroundGlassView.frame = bounds
+        let bgFrame = mergedSearchRect.map { bounds.union($0) } ?? bounds
+        backgroundGlassView.frame = bgFrame
         itemsRow.frame = bounds
         tintedRow.frame = bounds
 
@@ -534,7 +535,7 @@ final class LGTabBar: UIView {
         }
         if isDragged {
             let half = slotRect(for: hoveredIndex).width * 0.5
-            let clampedX = max(half + insetPt, min(bounds.width - half - insetPt, pt.x - dragAnchorX))
+            let clampedX = max(half, min(bounds.width - half, pt.x - dragAnchorX))
             xSpring.to(Float(clampedX), LGTiming(response: 0.2, damping: 0.85))
             hoveredIndex = tabIndex(at: pt.x)
         }
@@ -650,9 +651,9 @@ final class LGTabBar: UIView {
                 _ = ngActivateNative?(deferred)
             }
             ngOnInteractionEnded?()
-            if now - lastIdleRefresh >= (1.0 / 10.0) {
+            if now - lastIdleRefresh >= (1.0 / 6.0) {
                 lastIdleRefresh = now
-                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 12, preferred: 10)
+                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 6, maximum: 10, preferred: 6)
                 updateLayoutFromPhysics()
             }
         }

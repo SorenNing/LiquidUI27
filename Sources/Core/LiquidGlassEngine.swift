@@ -181,6 +181,7 @@ struct LGRecipeBuilder {
 
         r[Int(LG_INNER_AMOUNT)] = -min((knob ? 0.3 : 0.15) * side, 60.0)
         r[Int(LG_INNER_HEIGHT)] = min((knob ? 0.18 : 0.1) * side, 20.0)
+        r[Int(LG_BLUR)] = knob ? 0.0 : 3.5
         r[Int(LG_FACE_BLACK)] = knob ? 0.1 : 0.0
         r[Int(LG_BLEED_DARKENS)] = dark ? 0.0 : 1.0
 
