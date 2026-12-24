@@ -178,7 +178,10 @@ final class LGGlassSurface: UIView {
             CATransaction.commit()
         }
 
-        let systemDark = win.traitCollection.userInterfaceStyle == .dark
+        let effectiveStyle = (traitCollection.userInterfaceStyle != .unspecified)
+            ? traitCollection.userInterfaceStyle
+            : win.traitCollection.userInterfaceStyle
+        let systemDark = (effectiveStyle == .dark)
         let now = CACurrentMediaTime()
         let winRect = convert(layerFrame, to: win)
 

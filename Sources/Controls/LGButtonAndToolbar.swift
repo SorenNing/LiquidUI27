@@ -205,6 +205,11 @@ final class LGToolbarGlassView: UIView {
         super.didMoveToWindow()
         if window != nil {
             scheduleRender(forceCapture: true)
+            // Re-capture once push/present transition finishes so backdrop never shows previous screen ghost
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
+                guard let self, self.window != nil, !self.isHidden else { return }
+                self.scheduleRender(forceCapture: true)
+            }
         } else {
             glassView.pauseRendering()
         }
@@ -300,7 +305,7 @@ final class LGToolbarGlassView: UIView {
                 }
             }
         }
-        if acc.isNull && (view is UIControl || cls.contains("Button") || cls.contains("Hosting")) {
+        if acc.isNull && (view is UIControl || cls.contains("Button") || cls.contains("Hosting") || cls.contains("SwiftUI")) {
             let f = view.convert(view.bounds, to: targetSpace)
             if f.width >= 8 && f.height >= 8 && f.width <= 180 {
                 return f
@@ -467,9 +472,26 @@ final class LGToolbarGlassView: UIView {
             pills.append(CGRect(x: x, y: pillY, width: w, height: pillH))
         }
 
-        // Step 3: 1:1 original GlassToolbar/GlassGroup grouping — merge adjacent pills in the same group
-        // NavBar merges tight neighbors (gap <= 14pt, e.g. Select + ...); Toolbar merges evenly spaced bar buttons (gap <= 52pt)
-        let mergeGap: CGFloat = (kind == .toolbar) ? 52.0 : 14.0
+        // Step 3: 1:1 original GlassToolbar / GlassGroup grouping
+        // - Toolbar with 3+ evenly spaced items (e.g. Photos Share/Heart/Info/Trash): ONE unified floating GlassToolbar capsule
+        //   matching <GlassToolbar style={{ justifyContent: "space-around" }}> (no double circles, no awkward gaps).
+        // - Toolbar with Spacer-separated groups (e.g. [Left] <---> [Right] or [A, B] <---> [C]): separate glass pieces per group.
+        // - NavigationBar: merge tight same-side neighbors (gap <= 14pt, e.g. Select + ...), never merge across center.
+        if kind == .toolbar && pills.count >= 3 {
+            var gaps: [CGFloat] = []
+            for i in 1..<pills.count {
+                gaps.append(max(0, pills[i].minX - pills[i - 1].maxX))
+            }
+            if let minG = gaps.min(), let maxG = gaps.max(), maxG <= 115.0, maxG <= max(minG * 1.7, 28.0) {
+                let leftX = max(safeMarginX, pills.first!.minX - 4.0)
+                let rightX = min(hostW - safeMarginX, pills.last!.maxX + 4.0)
+                let barH = min(48.0, max(pillH, hostH - 4.0))
+                let barY = max(1.0, min(hostH - barH - 1.0, (hostH - barH) * 0.5))
+                return [CGRect(x: leftX, y: barY, width: max(barH, rightX - leftX), height: barH)]
+            }
+        }
+
+        let mergeGap: CGFloat = (kind == .toolbar) ? 44.0 : 14.0
         var grouped: [CGRect] = []
         for p in pills {
             if let last = grouped.last {
