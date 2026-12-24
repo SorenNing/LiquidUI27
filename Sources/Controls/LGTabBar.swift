@@ -273,13 +273,18 @@ final class LGTabBar: UIView {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         updateSelectionPillColor()
         applyItemColors()
-        invalidateBackground()
         updateLayoutFromPhysics()
         CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.invalidateBackground()
+            self.updateLayoutFromPhysics()
+        }
     }
 
     private func effectiveIsDark() -> Bool {
@@ -301,7 +306,9 @@ final class LGTabBar: UIView {
             lensSurface.extraExcludedViews = [itemsRow, selectionPillView]
         }
         if mergedSearchRect == rectInSelf && mergedSearchLight?.amount == light?.amount && mergedSearchLight?.x == light?.x {
-            return
+            if rectInSelf == nil || !backgroundGlassView.mergeShapes.isEmpty {
+                return
+            }
         }
         mergedSearchRect = rectInSelf
         mergedSearchLight = light
@@ -539,7 +546,17 @@ final class LGTabBar: UIView {
         }
         if isDragged {
             let half = slotRect(for: hoveredIndex).width * 0.5
-            let clampedX = max(half, min(bounds.width - half, pt.x - dragAnchorX))
+            let raw = pt.x - dragAnchorX
+            let minX = half
+            let maxX = bounds.width - half
+            let clampedX: CGFloat
+            if raw < minX {
+                clampedX = minX - CGFloat(lgBand(Float(minX - raw), limit: 12.0))
+            } else if raw > maxX {
+                clampedX = maxX + CGFloat(lgBand(Float(raw - maxX), limit: 12.0))
+            } else {
+                clampedX = raw
+            }
             xSpring.to(Float(clampedX), LGTiming(response: 0.2, damping: 0.85))
             hoveredIndex = tabIndex(at: pt.x)
         }
@@ -732,8 +749,12 @@ final class LGTabBar: UIView {
         let amount = lensSizeSpring.value
         let w = CGFloat(lgMix(restW, liftedW, amount) * drift.scaleX.value)
         let h = CGFloat(lgMix(restH, liftedH, amount) * drift.scaleY.value)
-        let cx = CGFloat(xSpring.value + drift.x.value * drift.scaleX.value)
-        let cy = bounds.midY + CGFloat(drift.y.value * drift.scaleY.value)
+        let flexSx = CGFloat(flex.scaleX.value)
+        let flexDx = CGFloat(flex.x.value)
+        let flexDy = CGFloat(flex.y.value)
+        let rawCx = CGFloat(xSpring.value + drift.x.value * drift.scaleX.value)
+        let cx = bounds.midX + (rawCx - bounds.midX) * flexSx + flexDx
+        let cy = bounds.midY + flexDy + CGFloat(drift.y.value * drift.scaleY.value)
 
         let box = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: max(1, w), height: max(1, h))
         selectionPillView.frame = box

@@ -191,7 +191,8 @@ inline float lgLevel(float radius, float density) {
 
 inline float3 lgPage(float2 p, float radius, texture2d<float> backdrop, sampler s, constant LGGlassUniforms& u) {
   float4 c = backdrop.sample(s, p * u.mapTransform.xy + u.mapTransform.zw, level(lgLevel(radius, u.density)));
-  return c.rgb / max(c.a, 1e-4f);
+  float3 fallbackBg = (u.tintOut != 0) ? float3(0.95f) : float3(0.14f);
+  return c.rgb + fallbackBg * (1.0f - c.a);
 }
 
 inline float lgBend(float depth, float amount, float height) {

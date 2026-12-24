@@ -132,15 +132,29 @@ final class LGTextureCapturer {
     }
 
     @MainActor
-    private static func containsMetalLayer(_ layer: CALayer, depth: Int = 0) -> Bool {
-        if layer is CAMetalLayer || layer is CAEAGLLayer { return true }
-        if depth >= 10 { return false }
-        guard let subs = layer.sublayers, !subs.isEmpty else { return false }
-        for sub in subs {
-            if sub.isHidden || sub.opacity <= 0.01 { continue }
-            if containsMetalLayer(sub, depth: depth + 1) { return true }
+    private static func containsExternalMetalLayer(_ view: UIView, depth: Int = 0) -> Bool {
+        if view is LGGlassSurface || view is LGTabBar { return false }
+        if view.layer is CAMetalLayer || view.layer is CAEAGLLayer { return true }
+        if depth >= 8 { return false }
+        for sub in view.subviews {
+            if sub.isHidden || sub.alpha <= 0.01 || sub.layer.opacity <= 0.01 { continue }
+            if containsExternalMetalLayer(sub, depth: depth + 1) { return true }
         }
         return false
+    }
+
+    @MainActor
+    private func canDescendContainer(_ view: UIView) -> Bool {
+        if view.subviews.isEmpty { return false }
+        if view is UIImageView || view is UILabel || view is UIVisualEffectView || view is UITableViewCell || view is UICollectionViewCell {
+            return false
+        }
+        if view.layer.mask != nil || view.layer.cornerRadius > 0.5 || view.layer.shadowOpacity > 0.01 {
+            return false
+        }
+        if !view.transform.isIdentity { return false }
+        if view.layer.contents != nil { return false }
+        return true
     }
 
     @MainActor
@@ -151,7 +165,8 @@ final class LGTextureCapturer {
         excludedIds: Set<ObjectIdentifier>,
         ancestorIds: Set<ObjectIdentifier>,
         ctx: CGContext,
-        usedGPUHierarchy: inout Bool
+        usedGPUHierarchy: inout Bool,
+        depth: Int = 0
     ) -> Bool {
         var drewAny = false
         for sub in root.subviews {
@@ -162,12 +177,17 @@ final class LGTextureCapturer {
             let frameInWin = sub.convert(sub.bounds, to: window)
             if frameInWin.isEmpty || !frameInWin.intersects(regionInWindow) { continue }
 
-            if ancestorIds.contains(sid) {
+            let shouldDescend = ancestorIds.contains(sid)
+                || (depth < 8 && canDescendContainer(sub) && !Self.containsExternalMetalLayer(sub))
+
+            if shouldDescend {
+                ctx.saveGState()
+                if sub.clipsToBounds || sub.layer.masksToBounds {
+                    ctx.clip(to: frameInWin)
+                }
                 if let bg = sub.backgroundColor, bg != .clear, bg.cgColor.alpha > 0.01 {
-                    ctx.saveGState()
                     ctx.setFillColor(bg.cgColor)
                     ctx.fill(frameInWin)
-                    ctx.restoreGState()
                 }
                 if drawSubtreesExcluding(
                     root: sub,
@@ -176,14 +196,16 @@ final class LGTextureCapturer {
                     excludedIds: excludedIds,
                     ancestorIds: ancestorIds,
                     ctx: ctx,
-                    usedGPUHierarchy: &usedGPUHierarchy
+                    usedGPUHierarchy: &usedGPUHierarchy,
+                    depth: depth + 1
                 ) {
                     drewAny = true
                 }
+                ctx.restoreGState()
             } else {
                 ctx.saveGState()
                 ctx.translateBy(x: frameInWin.origin.x, y: frameInWin.origin.y)
-                if Self.containsMetalLayer(sub.layer) {
+                if Self.containsExternalMetalLayer(sub) {
                     usedGPUHierarchy = true
                     UIGraphicsPushContext(ctx)
                     let ok = sub.drawHierarchy(
@@ -195,7 +217,6 @@ final class LGTextureCapturer {
                         sub.layer.render(in: ctx)
                     }
                 } else {
-                    // Ultra-fast CA render (<0.5ms at 0.5x), zero GPU readback stall during scrolling.
                     sub.layer.render(in: ctx)
                 }
                 ctx.restoreGState()
