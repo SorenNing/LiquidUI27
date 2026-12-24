@@ -163,10 +163,11 @@ final class LGGlassButton: UIView {
     }
 }
 
-/// 1:1 @glass-hq/liquid-glass GlassToolbar / NavigationBar button-group glass host.
-/// Always positioned strictly BELOW `_UINavigationBarContentView` / `_UIToolbarContentView`
-/// so native titles, icons, and back arrows are NEVER obscured, and all capsules are clamped
-/// inside safe horizontal margins so edges are NEVER clipped off-screen.
+/// 1:1 iOS 26/27 & @glass-hq/liquid-glass NavigationBar / Toolbar glass pill host.
+/// - Always positioned strictly BELOW `_UINavigationBarContentView` / `_UIToolbarContentView`
+///   so native titles, icons, and back arrows are NEVER covered.
+/// - NavigationBar: left button capsule + centered floating title capsule (when visible, e.g. scrolled/inline title) + right button capsule(s).
+/// - Toolbar: iOS 27 signature layout — left standalone circular button (e.g. Share) + centered merged pill (e.g. Heart/Info/Edit or status label) + right standalone circular button (e.g. Trash).
 @MainActor
 final class LGToolbarGlassView: UIView {
     enum BarKind {
@@ -178,11 +179,13 @@ final class LGToolbarGlassView: UIView {
     private var lastRenderedShapes: [CGRect] = []
     private var lastRenderStamp: CFTimeInterval = 0
     private var renderScheduled = false
+    private var navWatchTimer: Timer?
 
     let barKind: BarKind
     weak var excludedBar: UIView? {
         didSet { glassView.excludedBar = excludedBar }
     }
+    var onPeriodicResync: (() -> Void)?
 
     init(kind: BarKind = .toolbar) {
         self.barKind = kind
@@ -193,7 +196,7 @@ final class LGToolbarGlassView: UIView {
         isUserInteractionEnabled = false
 
         glassView.cornerRadiusValue = -1
-        glassView.mergeSmoothing = 6.0
+        glassView.mergeSmoothing = 4.0
         addSubview(glassView)
     }
 
@@ -201,18 +204,42 @@ final class LGToolbarGlassView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        navWatchTimer?.invalidate()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
             scheduleRender(forceCapture: true)
-            // Re-capture once push/present transition finishes so backdrop never shows previous screen ghost
+            startWatchTimerIfNeeded()
+            // Re-capture once push/present transition settles
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
-                guard let self, self.window != nil, !self.isHidden else { return }
-                self.scheduleRender(forceCapture: true)
+                guard let self, self.window != nil else { return }
+                self.onPeriodicResync?()
+                if !self.isHidden {
+                    self.scheduleRender(forceCapture: true)
+                }
             }
         } else {
+            navWatchTimer?.invalidate()
+            navWatchTimer = nil
             glassView.pauseRendering()
         }
+    }
+
+    private func startWatchTimerIfNeeded() {
+        guard barKind == .navigationBar, navWatchTimer == nil else { return }
+        // Lightweight poll (0.2s) only checks if inline title alpha appeared/disappeared during scroll;
+        // does zero capture/rendering when pill rects haven't changed.
+        let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { return }
+                self.onPeriodicResync?()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        navWatchTimer = t
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -227,7 +254,7 @@ final class LGToolbarGlassView: UIView {
         glassView.frame = bounds
     }
 
-    /// Update all pill rectangles (in `self` coordinates) for the bar's visible buttons/groups.
+    /// Update all pill rectangles (in `self` coordinates) for the bar's visible buttons/title/groups.
     func updatePillRects(_ rects: [CGRect]) {
         if rects.isEmpty {
             isHidden = true
@@ -246,10 +273,10 @@ final class LGToolbarGlassView: UIView {
         glassView.isHidden = false
         glassView.frame = bounds
         glassView.mergeShapes = rects.map { ($0, $0.height * 0.5) }
-        glassView.mergeSmoothing = (barKind == .toolbar) ? 6.0 : 5.0
+        glassView.mergeSmoothing = 4.0
 
         let now = CACurrentMediaTime()
-        if changed || (now - lastRenderStamp) >= 0.25 {
+        if changed || (now - lastRenderStamp) >= 0.45 {
             scheduleRender(forceCapture: changed)
         }
     }
@@ -270,12 +297,22 @@ final class LGToolbarGlassView: UIView {
         scheduleRender(forceCapture: true)
     }
 
-    // MARK: - Accurate Button & Visual-Content Scanner for UINavigationBar / UIToolbar
+    // MARK: - Accurate Visual Content Measurement
 
-    /// Finds the visual bounding box of actual rendered content (images, labels) inside a bar button,
-    /// avoiding empty hit-test padding that would push glass pills off the screen edge.
-    static func visualContentRect(of view: UIView, in targetSpace: UIView, depth: Int = 0) -> CGRect {
-        if view.isHidden || view.alpha <= 0.05 { return .null }
+    /// Checks effective visibility along the ancestor chain up to `stopAt`.
+    private static func isEffectivelyVisible(_ view: UIView, upTo stopAt: UIView) -> Bool {
+        var cur: UIView? = view
+        while let v = cur {
+            if v.isHidden || v.alpha <= 0.15 || v.layer.opacity <= 0.15 { return false }
+            if v === stopAt { break }
+            cur = v.superview
+        }
+        return true
+    }
+
+    /// Measures tight rendered content (images + fitted label text) inside a button or title view.
+    static func visualContentRect(of view: UIView, in targetSpace: UIView, stopAt: UIView, depth: Int = 0) -> CGRect {
+        if view.isHidden || view.alpha <= 0.15 || view.layer.opacity <= 0.15 { return .null }
         let cls = NSStringFromClass(type(of: view))
         if cls.contains("Background") || cls.contains("Backdrop") || cls.contains("Shadow") || cls.contains("VisualEffect") {
             return .null
@@ -283,8 +320,8 @@ final class LGToolbarGlassView: UIView {
         if let imgView = view as? UIImageView, imgView.image != nil, !imgView.bounds.isEmpty {
             return imgView.convert(imgView.bounds, to: targetSpace)
         }
-        if let lbl = view as? UILabel, let txt = lbl.text, !txt.isEmpty, !lbl.bounds.isEmpty {
-            let textSize = lbl.sizeThatFits(lbl.bounds.size)
+        if let lbl = view as? UILabel, let txt = lbl.text, !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !lbl.bounds.isEmpty {
+            let textSize = lbl.sizeThatFits(CGSize(width: lbl.bounds.width, height: max(lbl.bounds.height, 44)))
             let w = min(lbl.bounds.width, max(textSize.width, 8.0))
             let h = min(lbl.bounds.height, max(textSize.height, 12.0))
             let x: CGFloat
@@ -299,7 +336,7 @@ final class LGToolbarGlassView: UIView {
         var acc = CGRect.null
         if depth < 7 {
             for sub in view.subviews {
-                let r = visualContentRect(of: sub, in: targetSpace, depth: depth + 1)
+                let r = visualContentRect(of: sub, in: targetSpace, stopAt: stopAt, depth: depth + 1)
                 if !r.isNull && !r.isEmpty {
                     acc = acc.isNull ? r : acc.union(r)
                 }
@@ -314,8 +351,8 @@ final class LGToolbarGlassView: UIView {
         return acc
     }
 
-    /// Suppresses legacy opaque/gray pill UIVisualEffectView backgrounds inside custom bar buttons (e.g. Photos "Select" / "...")
-    /// so our true Liquid Glass surface underneath shines cleanly without touching any icons or labels.
+    /// Suppresses legacy opaque/gray pill UIVisualEffectView backgrounds inside custom bar buttons
+    /// (e.g. Photos "Select" / "...") without ever touching icons or labels.
     static func suppressLegacyPillBackdrop(in button: UIView, depth: Int = 0) {
         if depth > 4 { return }
         for sub in button.subviews {
@@ -323,7 +360,6 @@ final class LGToolbarGlassView: UIView {
                 continue
             }
             if sub is UIVisualEffectView {
-                // Only suppress compact pill-sized visual effect views acting as button backgrounds
                 if sub.bounds.height <= 46 && sub.bounds.width <= 180 && sub.subviews.allSatisfy({ !($0 is UILabel) && !($0 is UIImageView) }) {
                     sub.alpha = 0.0
                 }
@@ -339,8 +375,8 @@ final class LGToolbarGlassView: UIView {
         }
     }
 
-    /// Collects all visible interactive button items from a navigation bar or toolbar content view,
-    /// computes tight pixel-aligned glass pill rects clamped within safe margins, and merges adjacent same-group items.
+    // MARK: - iOS 27 NavigationBar & Toolbar Pill Layout
+
     static func computePillRects(
         in contentView: UIView,
         hostSpace: UIView,
@@ -351,55 +387,71 @@ final class LGToolbarGlassView: UIView {
         guard hostW >= 80, hostH >= 28 else { return [] }
 
         var rawButtonViews: [UIView] = []
-        var seen = Set<ObjectIdentifier>()
+        var titleViews: [UIView] = []
+        var seenButtons = Set<ObjectIdentifier>()
+        var seenTitles = Set<ObjectIdentifier>()
 
-        func addCandidate(_ v: UIView) {
+        func addButton(_ v: UIView) {
             let id = ObjectIdentifier(v)
-            guard !seen.contains(id) else { return }
-            guard !v.isHidden, v.alpha > 0.05 else { return }
+            guard !seenButtons.contains(id) else { return }
+            guard isEffectivelyVisible(v, upTo: contentView) else { return }
             if v is LGGlassSurface || v is LGToolbarGlassView || v is LGSegmentedControl || v is UISegmentedControl || v is UISearchBar || v is UITextField {
                 return
             }
             let f = v.convert(v.bounds, to: hostSpace)
-            guard f.width >= 8, f.height >= 8, f.width <= hostW * 0.65 else { return }
-            // Must vertically overlap the active button row
+            guard f.width >= 6, f.height >= 6, f.width <= hostW * 0.68 else { return }
             guard f.maxY > 0, f.minY < hostH else { return }
-            seen.insert(id)
+            seenButtons.insert(id)
             rawButtonViews.append(v)
+        }
+
+        func addTitle(_ v: UIView) {
+            let id = ObjectIdentifier(v)
+            guard !seenTitles.contains(id) else { return }
+            guard isEffectivelyVisible(v, upTo: contentView) else { return }
+            if v is UISegmentedControl || v is LGSegmentedControl || v is UISearchBar || v is UITextField { return }
+            let f = v.convert(v.bounds, to: hostSpace)
+            guard f.width >= 10, f.height >= 10, f.maxY > 0, f.minY < hostH else { return }
+            seenTitles.insert(id)
+            titleViews.append(v)
         }
 
         func scan(_ root: UIView, depth: Int) {
             if depth > 5 { return }
             for sub in root.subviews {
-                if sub.isHidden || sub.alpha <= 0.05 { continue }
+                if sub.isHidden || sub.alpha <= 0.15 || sub.layer.opacity <= 0.15 { continue }
                 if sub is LGGlassSurface || sub is LGToolbarGlassView || sub is LGProgressiveBlurView { continue }
                 let cls = NSStringFromClass(type(of: sub))
-                if cls.contains("BarBackground") || cls.contains("LargeTitle") || cls.contains("TitleControl") || cls.contains("SearchBar") {
+                if cls.contains("BarBackground") || cls.contains("LargeTitle") || cls.contains("SearchBar") {
                     continue
                 }
                 if cls.contains("ButtonBarStackView") {
                     for item in sub.subviews {
-                        if item.isHidden || item.alpha <= 0.05 { continue }
+                        if !isEffectivelyVisible(item, upTo: contentView) { continue }
                         let itemCls = NSStringFromClass(type(of: item))
                         if itemCls.contains("Spacer") || itemCls.contains("FixedSpace") { continue }
-                        addCandidate(item)
+                        addButton(item)
                     }
                     continue
                 }
                 if cls.contains("ButtonBarButton") || cls.contains("ModernBarButton") || cls.contains("BackButton") || cls.contains("BackIndicator") {
-                    addCandidate(sub)
+                    addButton(sub)
+                    continue
+                }
+                if kind == .navigationBar && (cls.contains("TitleControl") || cls.contains("TitleView") || cls.contains("NavTitle")) {
+                    addTitle(sub)
                     continue
                 }
                 if let ctrl = sub as? UIControl {
                     if !(ctrl is UISegmentedControl) && !(ctrl is UISlider) && !(ctrl is UISwitch) {
-                        addCandidate(ctrl)
+                        addButton(ctrl)
                     }
                     continue
                 }
-                // Navigation bar static centered title labels should NOT get button capsules
-                if kind == .navigationBar, (sub is UILabel || cls.contains("TitleView")) {
-                    let f = sub.convert(sub.bounds, to: hostSpace)
-                    if abs(f.midX - hostW * 0.5) < hostW * 0.18 && !(sub is UIControl) {
+                if kind == .navigationBar, let lbl = sub as? UILabel {
+                    let f = lbl.convert(lbl.bounds, to: hostSpace)
+                    if abs(f.midX - hostW * 0.5) < hostW * 0.22 {
+                        addTitle(lbl)
                         continue
                     }
                 }
@@ -408,41 +460,32 @@ final class LGToolbarGlassView: UIView {
         }
 
         scan(contentView, depth: 0)
-        guard !rawButtonViews.isEmpty else { return [] }
 
-        // Separate out standalone back indicator chevron so it merges with the adjacent back button label
-        let pillH: CGFloat = (kind == .toolbar) ? min(44.0, max(36.0, hostH - 6.0)) : min(38.0, max(34.0, hostH - 6.0))
-        let safeMarginX: CGFloat = 8.0
+        let pillH: CGFloat = (kind == .toolbar) ? min(44.0, max(38.0, hostH - 4.0)) : min(38.0, max(34.0, hostH - 6.0))
+        let safeMarginX: CGFloat = (kind == .toolbar) ? 14.0 : 8.0
         let pillY = max(2.0, min(hostH - pillH - 2.0, (hostH - pillH) * 0.5))
 
         struct ItemBox {
             var rect: CGRect
             var isBackIndicator: Bool
-            var view: UIView
         }
 
         var boxes: [ItemBox] = []
         for v in rawButtonViews {
             let cls = NSStringFromClass(type(of: v))
             let isIndicator = cls.contains("BackIndicator")
-            var vis = visualContentRect(of: v, in: hostSpace)
+            var vis = visualContentRect(of: v, in: hostSpace, stopAt: contentView)
             if vis.isNull || vis.isEmpty {
                 vis = v.convert(v.bounds, to: hostSpace)
             }
             guard !vis.isNull, vis.width >= 4, vis.height >= 4 else { continue }
-            // Ignore static centered nav title accidentally caught
-            if kind == .navigationBar && !isIndicator && !(v is UIControl) && !cls.contains("Button") {
-                if abs(vis.midX - hostW * 0.5) < hostW * 0.16 { continue }
-            }
             suppressLegacyPillBackdrop(in: v)
-            boxes.append(ItemBox(rect: vis, isBackIndicator: isIndicator, view: v))
+            boxes.append(ItemBox(rect: vis, isBackIndicator: isIndicator))
         }
-        guard !boxes.isEmpty else { return [] }
 
-        // Sort left-to-right
         boxes.sort { $0.rect.minX < $1.rect.minX }
 
-        // Step 1: Merge a back-indicator chevron with its immediate neighbor back label if close (<= 14pt)
+        // Merge back-indicator chevron with its adjacent back label (if close)
         var mergedContentBoxes: [CGRect] = []
         var idx = 0
         while idx < boxes.count {
@@ -460,10 +503,11 @@ final class LGToolbarGlassView: UIView {
             idx += 1
         }
 
-        // Step 2: Convert each visual content rect into a padded pill rect clamped safely inside screen bounds
+        // Convert each button's tight content box into a pill clamped within safe horizontal margins
         var pills: [CGRect] = []
         for c in mergedContentBoxes {
-            let padX: CGFloat = (c.width <= 26.0) ? 0.0 : 12.0
+            let isIconOnly = (c.width <= 26.0)
+            let padX: CGFloat = isIconOnly ? 0.0 : ((kind == .toolbar) ? 16.0 : 12.0)
             let rawW = max(pillH, c.width + padX * 2.0)
             let w = min(rawW, hostW - safeMarginX * 2.0)
             var x = c.midX - w * 0.5
@@ -472,40 +516,94 @@ final class LGToolbarGlassView: UIView {
             pills.append(CGRect(x: x, y: pillY, width: w, height: pillH))
         }
 
-        // Step 3: 1:1 original GlassToolbar / GlassGroup grouping
-        // - Toolbar with 3+ evenly spaced items (e.g. Photos Share/Heart/Info/Trash): ONE unified floating GlassToolbar capsule
-        //   matching <GlassToolbar style={{ justifyContent: "space-around" }}> (no double circles, no awkward gaps).
-        // - Toolbar with Spacer-separated groups (e.g. [Left] <---> [Right] or [A, B] <---> [C]): separate glass pieces per group.
-        // - NavigationBar: merge tight same-side neighbors (gap <= 14pt, e.g. Select + ...), never merge across center.
-        if kind == .toolbar && pills.count >= 3 {
-            var gaps: [CGFloat] = []
-            for i in 1..<pills.count {
-                gaps.append(max(0, pills[i].minX - pills[i - 1].maxX))
+        // MARK: Toolbar Layout (1:1 iOS 27: [Left Circle] [Center Merged Pill] [Right Circle])
+        if kind == .toolbar {
+            guard !pills.isEmpty else { return [] }
+            if pills.count >= 3,
+               let first = pills.first,
+               let last = pills.last,
+               first.minX < hostW * 0.28,
+               last.maxX > hostW * 0.72 {
+                // iOS 27 signature split: Share (left standalone) + Center items (merged pill) + Trash (right standalone)
+                var midUnion = pills[1]
+                for i in 2..<(pills.count - 1) {
+                    midUnion = midUnion.union(pills[i])
+                }
+                let midPad: CGFloat = (pills.count == 3) ? 4.0 : 10.0
+                let minAllowedX = first.maxX + 10.0
+                let maxAllowedX = last.minX - 10.0
+                if maxAllowedX - minAllowedX >= pillH {
+                    let desiredMinX = max(minAllowedX, midUnion.minX - midPad)
+                    let desiredMaxX = min(maxAllowedX, midUnion.maxX + midPad)
+                    let midW = max(pillH, desiredMaxX - desiredMinX)
+                    var midX = (desiredMinX + desiredMaxX) * 0.5 - midW * 0.5
+                    if midX < minAllowedX { midX = minAllowedX }
+                    if midX + midW > maxAllowedX { midX = max(minAllowedX, maxAllowedX - midW) }
+                    let midPill = CGRect(x: midX, y: pillY, width: min(midW, maxAllowedX - minAllowedX), height: pillH)
+                    return [first, midPill, last]
+                }
             }
-            if let minG = gaps.min(), let maxG = gaps.max(), maxG <= 115.0, maxG <= max(minG * 1.7, 28.0) {
-                let leftX = max(safeMarginX, pills.first!.minX - 4.0)
-                let rightX = min(hostW - safeMarginX, pills.last!.maxX + 4.0)
-                let barH = min(48.0, max(pillH, hostH - 4.0))
-                let barY = max(1.0, min(hostH - barH - 1.0, (hostH - barH) * 0.5))
-                return [CGRect(x: leftX, y: barY, width: max(barH, rightX - leftX), height: barH)]
+
+            // 1-2 items or clustered items: merge only genuinely tight neighbors (gap <= 18pt)
+            var grouped: [CGRect] = []
+            for p in pills {
+                if let prev = grouped.last, (p.minX - prev.maxX) <= 18.0 {
+                    let u = prev.union(p)
+                    grouped[grouped.count - 1] = CGRect(x: u.minX, y: pillY, width: min(u.width, hostW - safeMarginX * 2.0), height: pillH)
+                } else {
+                    grouped.append(p)
+                }
             }
+            return grouped
         }
 
-        let mergeGap: CGFloat = (kind == .toolbar) ? 44.0 : 14.0
-        var grouped: [CGRect] = []
+        // MARK: NavigationBar Layout (Left Button Pill + Optional Centered Title Pill + Right Button Pill)
+        var navGrouped: [CGRect] = []
         for p in pills {
-            if let last = grouped.last {
-                // Never merge left-side nav buttons with right-side nav buttons across the center
-                let crossesNavCenter = (kind == .navigationBar) && (last.midX < hostW * 0.42) && (p.midX > hostW * 0.58)
-                if !crossesNavCenter && (p.minX - last.maxX) <= mergeGap {
-                    let u = last.union(p)
-                    grouped[grouped.count - 1] = CGRect(x: u.minX, y: pillY, width: min(u.width, hostW - safeMarginX * 2.0), height: pillH)
+            if let prev = navGrouped.last {
+                let crossesCenter = (prev.midX < hostW * 0.42) && (p.midX > hostW * 0.58)
+                if !crossesCenter && (p.minX - prev.maxX) <= 14.0 {
+                    let u = prev.union(p)
+                    navGrouped[navGrouped.count - 1] = CGRect(x: u.minX, y: pillY, width: min(u.width, hostW - safeMarginX * 2.0), height: pillH)
                     continue
                 }
             }
-            grouped.append(p)
+            navGrouped.append(p)
         }
 
-        return grouped
+        // Add iOS 27 centered floating glass pill behind visible inline/scrolled navigation bar title
+        var titleRectUnion = CGRect.null
+        for tv in titleViews {
+            let r = visualContentRect(of: tv, in: hostSpace, stopAt: contentView)
+            if !r.isNull && !r.isEmpty && r.width >= 8 && r.height >= 8 {
+                titleRectUnion = titleRectUnion.isNull ? r : titleRectUnion.union(r)
+            }
+        }
+        if !titleRectUnion.isNull && titleRectUnion.width <= hostW * 0.68 {
+            // Compute available horizontal corridor between left and right button pills
+            var leftLimit: CGFloat = safeMarginX
+            var rightLimit: CGFloat = hostW - safeMarginX
+            for b in navGrouped {
+                if b.midX < hostW * 0.45 {
+                    leftLimit = max(leftLimit, b.maxX + 8.0)
+                } else if b.midX > hostW * 0.55 {
+                    rightLimit = min(rightLimit, b.minX - 8.0)
+                }
+            }
+            let availW = rightLimit - leftLimit
+            if availW >= 56.0 {
+                let titlePillH = min(max(pillH, titleRectUnion.height + 10.0), hostH - 2.0)
+                let titlePillY = max(1.0, min(hostH - titlePillH - 1.0, (hostH - titlePillH) * 0.5))
+                let desiredW = min(availW, max(68.0, titleRectUnion.width + 32.0))
+                var tx = titleRectUnion.midX - desiredW * 0.5
+                if tx < leftLimit { tx = leftLimit }
+                if tx + desiredW > rightLimit { tx = max(leftLimit, rightLimit - desiredW) }
+                let titlePill = CGRect(x: tx, y: titlePillY, width: min(desiredW, availW), height: titlePillH)
+                navGrouped.append(titlePill)
+                navGrouped.sort { $0.minX < $1.minX }
+            }
+        }
+
+        return navGrouped
     }
 }

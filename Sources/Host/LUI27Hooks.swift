@@ -564,6 +564,9 @@ private extension UINavigationBar {
         } else {
             host = LGToolbarGlassView(kind: .navigationBar)
             host.excludedBar = self
+            host.onPeriodicResync = { [weak self] in
+                self?.lui27_syncNavBarButtons()
+            }
             objc_setAssociatedObject(self, &LUI27Assoc.navBtnGlassKey, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
         // Strictly keep glass host BELOW _UINavigationBarContentView so titles, icons & back arrows are NEVER covered
