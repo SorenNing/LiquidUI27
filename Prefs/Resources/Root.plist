@@ -106,6 +106,30 @@
 			<key>defaults</key>
 			<string>com.ning.liquidui27</string>
 			<key>key</key>
+			<string>TabBarStandaloneSearchEnabled</string>
+			<key>label</key>
+			<string>独立搜索按钮</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
+			<string>TabBarAdaptiveWidthEnabled</string>
+			<key>label</key>
+			<string>底栏自适应宽度</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.liquidui27</string>
+			<key>key</key>
 			<string>SwitchEnabled</string>
 			<key>label</key>
 			<string>开关 Switch</string>

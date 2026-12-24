@@ -28,6 +28,8 @@ enum LUI27AppearanceMode: Int {
 
     // Per-component toggles (all 10 @glass-hq/liquid-glass controls)
     @objc var tabBarEnabled: Bool = true
+    @objc var tabBarStandaloneSearch: Bool = true
+    @objc var tabBarAdaptiveWidth: Bool = false
     @objc var switchEnabled: Bool = true
     @objc var sliderEnabled: Bool = true
     @objc var segmentedEnabled: Bool = true
@@ -122,6 +124,8 @@ enum LUI27AppearanceMode: Int {
         appearanceMode = intVal("AppearanceMode", LUI27AppearanceMode.auto.rawValue)
         fingerGlowEnabled = boolVal("FingerGlowEnabled", true)
         tabBarEnabled = boolVal("TabBarEnabled", true)
+        tabBarStandaloneSearch = boolVal("TabBarStandaloneSearchEnabled", true)
+        tabBarAdaptiveWidth = boolVal("TabBarAdaptiveWidthEnabled", false)
         switchEnabled = boolVal("SwitchEnabled", true)
         sliderEnabled = boolVal("SliderEnabled", true)
         segmentedEnabled = boolVal("SegmentedEnabled", true)

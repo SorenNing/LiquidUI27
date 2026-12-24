@@ -37,6 +37,7 @@ final class LGGlassSurface: UIView {
 
     // Surface optical parameters
     var isLens: Bool = false
+    var skipWindowBackdropForLens: Bool = false
     var liftedMaterial: LGMaterial = .lens
     var lensLift: Float = 0.0
     var cornerRadiusValue: CGFloat = -1.0 // -1 = capsule
@@ -147,12 +148,31 @@ final class LGGlassSurface: UIView {
         var densityOverride: Float? = nil
         let isDark: Bool
 
-        if let shared = sharedBackdropSurface,
-           shared.cachedBackdrop == nil {
-            shared.renderFrame(forceCapture: true)
-        }
-
-        if let shared = sharedBackdropSurface,
+        if isLens && skipWindowBackdropForLens {
+            // 1:1 original tab bar lens: refracts magnified tinted labels/icons over a clean glass tone
+            // without capturing page backdrop photos/text behind the tab bar (and zero window capture cost).
+            let appMode = LUI27Config.shared.appearanceMode
+            if appMode == LGAppearanceMode.light.rawValue {
+                isDark = false
+            } else if appMode == LGAppearanceMode.dark.rawValue {
+                isDark = true
+            } else {
+                isDark = sharedBackdropSurface?.lastResolvedDark ?? systemDark
+            }
+            cachedBackdrop = isDark ? ctx.darkNeutralBackdrop : ctx.lightNeutralBackdrop
+            lastResolvedDark = isDark
+            if let srcView = contentSourceView {
+                let srcRect = convert(layerFrame, to: srcView)
+                cachedContent = contentCapturer.captureViewContent(
+                    view: srcView,
+                    regionInView: srcRect,
+                    scale: min(scale, 2.0),
+                    device: ctx.device
+                )
+            } else {
+                cachedContent = nil
+            }
+        } else if let shared = sharedBackdropSurface,
            let sharedTex = shared.cachedBackdrop,
            !shared.lastCapturedWinRect.isEmpty {
             cachedBackdrop = sharedTex
@@ -183,14 +203,14 @@ final class LGGlassSurface: UIView {
                 cachedContent = nil
             }
         } else {
-            let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= (1.0 / 24.0)
+            let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= (1.0 / 12.0)
             if needCapture {
                 var excluded: [UIView] = [self]
                 if !isLens, let sv = superview { excluded.append(sv) }
                 if let bar = excludedBar { excluded.append(bar) }
                 excluded.append(contentsOf: extraExcludedViews)
 
-                let captureScale = min(scale, isLens ? scale : 1.5)
+                let captureScale = min(scale, isLens ? min(scale, 2.0) : 1.0)
                 var sampledDarkness: Float = detectedDarkness
                 if let tex = backdropCapturer.captureWindowBackdrop(
                     window: win,

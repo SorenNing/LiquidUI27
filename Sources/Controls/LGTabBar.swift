@@ -235,6 +235,7 @@ final class LGTabBar: UIView {
         addSubview(tintedRow)
 
         lensSurface.isLens = true
+        lensSurface.skipWindowBackdropForLens = true
         lensSurface.cornerRadiusValue = -1
         lensSurface.sharedBackdropSurface = backgroundGlassView
         lensSurface.contentSourceView = tintedRow
@@ -649,9 +650,9 @@ final class LGTabBar: UIView {
                 _ = ngActivateNative?(deferred)
             }
             ngOnInteractionEnded?()
-            if now - lastIdleRefresh >= (1.0 / 15.0) {
+            if now - lastIdleRefresh >= (1.0 / 10.0) {
                 lastIdleRefresh = now
-                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 12, maximum: 20, preferred: 15)
+                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 12, preferred: 10)
                 updateLayoutFromPhysics()
             }
         }

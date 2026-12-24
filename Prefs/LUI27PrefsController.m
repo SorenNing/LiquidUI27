@@ -23,7 +23,8 @@ static CFStringRef const kLUI27Changed = CFSTR("com.ning.liquidui27/changed");
 static NSArray<NSString *> *LUI27AllKeys(void) {
     return @[
         @"Enabled", @"MaterialMode", @"AppearanceMode", @"FingerGlowEnabled",
-        @"TabBarEnabled", @"SwitchEnabled", @"SliderEnabled", @"SegmentedEnabled",
+        @"TabBarEnabled", @"TabBarStandaloneSearchEnabled", @"TabBarAdaptiveWidthEnabled",
+        @"SwitchEnabled", @"SliderEnabled", @"SegmentedEnabled",
         @"ButtonToolbarEnabled", @"MenuEnabled", @"SurfaceEnabled",
         @"ProgressiveBlurEnabled", @"ColorPickerEnabled"
     ];
@@ -38,6 +39,8 @@ static void LUI27WriteSnapshotAndNotify(void) {
         @"AppearanceMode": @0,
         @"FingerGlowEnabled": @YES,
         @"TabBarEnabled": @YES,
+        @"TabBarStandaloneSearchEnabled": @YES,
+        @"TabBarAdaptiveWidthEnabled": @NO,
         @"SwitchEnabled": @YES,
         @"SliderEnabled": @YES,
         @"SegmentedEnabled": @YES,

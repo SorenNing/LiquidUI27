@@ -26,6 +26,22 @@ final class LGMetalContext {
     let blurPipelineState: MTLRenderPipelineState
     let glassPipelineState: MTLRenderPipelineState
     let clearEmptyTexture: MTLTexture
+    let lightNeutralBackdrop: MTLTexture
+    let darkNeutralBackdrop: MTLTexture
+
+    private static func makeSolidTexture(device: MTLDevice, bgra: UInt32) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        var px = bgra
+        tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &px, bytesPerRow: 4)
+        return tex
+    }
 
     private static func locateMetallibURL() -> URL? {
         var info = Dl_info()
@@ -78,30 +94,27 @@ final class LGMetalContext {
         glassDesc.colorAttachments[0].isBlendingEnabled = false
 
         guard let blurPSO = try? device.makeRenderPipelineState(descriptor: blurDesc),
-              let glassPSO = try? device.makeRenderPipelineState(descriptor: glassDesc) else {
+              let glassPSO = try? device.makeRenderPipelineState(descriptor: glassDesc),
+              let emptyTex = Self.makeSolidTexture(device: device, bgra: 0x00000000),
+              // BGRA little-endian: 0xAARRGGBB -> light neutral ~0.95, dark neutral ~0.16
+              let lightTex = Self.makeSolidTexture(device: device, bgra: 0xFFF2F2F5),
+              let darkTex = Self.makeSolidTexture(device: device, bgra: 0xFF28282C) else {
             return nil
         }
-
-        let emptyDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: 1,
-            height: 1,
-            mipmapped: false
-        )
-        emptyDesc.usage = .shaderRead
-        guard let emptyTex = device.makeTexture(descriptor: emptyDesc) else { return nil }
-        var zero: UInt32 = 0
-        emptyTex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zero, bytesPerRow: 4)
 
         self.device = device
         self.commandQueue = queue
         self.blurPipelineState = blurPSO
         self.glassPipelineState = glassPSO
         self.clearEmptyTexture = emptyTex
+        self.lightNeutralBackdrop = lightTex
+        self.darkNeutralBackdrop = darkTex
     }
 }
 
-/// Safe backdrop & content texture capturer for UIKit windows.
+/// Safe, GPU-friendly backdrop & content texture capturer for UIKit windows.
+/// Uses drawHierarchy on non-excluded sibling subtrees so CAMetalLayer (e.g. Photos Library/Recents)
+/// renders transparently with zero hide/show flicker and minimal CPU overhead.
 final class LGTextureCapturer {
     private var texture: MTLTexture?
     private var pixelBuffer: [UInt8] = []
@@ -122,6 +135,60 @@ final class LGTextureCapturer {
         desc.storageMode = .shared
         texture = device.makeTexture(descriptor: desc)
         return texture
+    }
+
+    @MainActor
+    private func drawSubtreesExcluding(
+        root: UIView,
+        window: UIWindow,
+        regionInWindow: CGRect,
+        excludedIds: Set<ObjectIdentifier>,
+        ancestorIds: Set<ObjectIdentifier>,
+        ctx: CGContext
+    ) -> Bool {
+        var drewAny = false
+        for sub in root.subviews {
+            let sid = ObjectIdentifier(sub)
+            if excludedIds.contains(sid) { continue }
+            if sub.isHidden || sub.alpha <= 0.01 || sub.layer.opacity <= 0.01 { continue }
+
+            let frameInWin = sub.convert(sub.bounds, to: window)
+            if frameInWin.isEmpty || !frameInWin.intersects(regionInWindow) { continue }
+
+            if ancestorIds.contains(sid) {
+                if let bg = sub.backgroundColor, bg != .clear, bg.cgColor.alpha > 0.01 {
+                    ctx.saveGState()
+                    ctx.setFillColor(bg.cgColor)
+                    ctx.fill(frameInWin)
+                    ctx.restoreGState()
+                }
+                if drawSubtreesExcluding(
+                    root: sub,
+                    window: window,
+                    regionInWindow: regionInWindow,
+                    excludedIds: excludedIds,
+                    ancestorIds: ancestorIds,
+                    ctx: ctx
+                ) {
+                    drewAny = true
+                }
+            } else {
+                ctx.saveGState()
+                ctx.translateBy(x: frameInWin.origin.x, y: frameInWin.origin.y)
+                UIGraphicsPushContext(ctx)
+                let ok = sub.drawHierarchy(
+                    in: CGRect(origin: .zero, size: frameInWin.size),
+                    afterScreenUpdates: false
+                )
+                UIGraphicsPopContext()
+                if !ok {
+                    sub.layer.render(in: ctx)
+                }
+                ctx.restoreGState()
+                drewAny = true
+            }
+        }
+        return drewAny
     }
 
     @MainActor
@@ -151,16 +218,23 @@ final class LGTextureCapturer {
             pixelBuffer.withUnsafeMutableBytes { memset($0.baseAddress!, 0, needed) }
         }
 
-        let prevOpacities = views.map { $0.layer.opacity }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for v in views { v.layer.opacity = 0.0 }
-        CATransaction.commit()
+        var excludedIds = Set<ObjectIdentifier>()
+        var ancestorIds = Set<ObjectIdentifier>()
+        for v in views {
+            excludedIds.insert(ObjectIdentifier(v))
+            var cur = v.superview
+            while let p = cur {
+                ancestorIds.insert(ObjectIdentifier(p))
+                if p === window { break }
+                cur = p.superview
+            }
+        }
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
 
         LUI27CaptureState.begin()
+        var drewViaSubtrees = false
         pixelBuffer.withUnsafeMutableBytes { raw in
             if let ctx = CGContext(
                 data: raw.baseAddress,
@@ -175,22 +249,58 @@ final class LGTextureCapturer {
                 ctx.scaleBy(x: scale, y: -scale)
                 ctx.translateBy(x: -regionInWindow.origin.x, y: -regionInWindow.origin.y)
 
-                let fallbackBg: UIColor = darkHint ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.96, alpha: 1)
+                let fallbackBg: UIColor = darkHint ? UIColor(white: 0.08, alpha: 1) : UIColor(white: 0.96, alpha: 1)
                 let bg = (window.backgroundColor != nil && window.backgroundColor != .clear) ? window.backgroundColor! : fallbackBg
                 ctx.setFillColor(bg.cgColor)
                 ctx.fill(regionInWindow)
 
-                window.layer.render(in: ctx)
+                drewViaSubtrees = drawSubtreesExcluding(
+                    root: window,
+                    window: window,
+                    regionInWindow: regionInWindow,
+                    excludedIds: excludedIds,
+                    ancestorIds: ancestorIds,
+                    ctx: ctx
+                )
             }
         }
-        LUI27CaptureState.end()
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (i, v) in views.enumerated() {
-            v.layer.opacity = prevOpacities[i]
+        if !drewViaSubtrees {
+            let prevOpacities = views.map { $0.layer.opacity }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for v in views { v.layer.opacity = 0.0 }
+            CATransaction.commit()
+
+            pixelBuffer.withUnsafeMutableBytes { raw in
+                if let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: texW,
+                    height: texH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ) {
+                    ctx.translateBy(x: 0, y: CGFloat(texH))
+                    ctx.scaleBy(x: scale, y: -scale)
+                    ctx.translateBy(x: -regionInWindow.origin.x, y: -regionInWindow.origin.y)
+                    let fallbackBg: UIColor = darkHint ? UIColor(white: 0.08, alpha: 1) : UIColor(white: 0.96, alpha: 1)
+                    let bg = (window.backgroundColor != nil && window.backgroundColor != .clear) ? window.backgroundColor! : fallbackBg
+                    ctx.setFillColor(bg.cgColor)
+                    ctx.fill(regionInWindow)
+                    window.layer.render(in: ctx)
+                }
+            }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (i, v) in views.enumerated() {
+                v.layer.opacity = prevOpacities[i]
+            }
+            CATransaction.commit()
         }
-        CATransaction.commit()
+        LUI27CaptureState.end()
 
         pixelBuffer.withUnsafeBytes { raw in
             tex.replace(

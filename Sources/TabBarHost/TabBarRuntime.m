@@ -40,11 +40,11 @@ BOOL NG27TBIsEnabled(void) {
 }
 
 BOOL NG27TBStandaloneSearchEnabled(void) {
-    return NO;
+    return NG27TBIsEnabled() && LUI27ConfigBool(@selector(tabBarStandaloneSearch), YES);
 }
 
 BOOL NG27TBAdaptiveWidthEnabled(void) {
-    return NO;
+    return NG27TBIsEnabled() && LUI27ConfigBool(@selector(tabBarAdaptiveWidth), NO);
 }
 
 NSInteger NG27TBMaterialMode(void) {
