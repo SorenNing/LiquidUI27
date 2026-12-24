@@ -208,17 +208,19 @@ final class LGSegmentedControl: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !bounds.isEmpty else { return }
-        trackView.frame = bounds
-        trackView.layer.cornerRadius = bounds.height * 0.5
-        glassTrackView.frame = bounds
-        labelsRow.frame = bounds
-        tintedRow.frame = bounds
-        lensSurface.frame = bounds.insetBy(dx: -16, dy: -12)
+        let trackRect = bounds.insetBy(dx: 0, dy: 2)
+        trackView.frame = trackRect
+        trackView.layer.cornerRadius = trackRect.height * 0.5
+        glassTrackView.frame = trackRect
+        labelsRow.frame = trackRect
+        tintedRow.frame = trackRect
+        lensSurface.frame = trackRect.insetBy(dx: -16, dy: -12)
 
         for i in labels.indices {
             let r = segmentRect(for: i)
-            labels[i].frame = r.insetBy(dx: 6, dy: 0)
-            tintedLabels[i].frame = r.insetBy(dx: 6, dy: 0)
+            let insetR = CGRect(x: r.minX + 6, y: 0, width: max(0, r.width - 12), height: trackRect.height)
+            labels[i].frame = insetR
+            tintedLabels[i].frame = insetR
         }
         if overIndex == nil && titles.indices.contains(selectedIndex) {
             xSpring.jump(Float(centerX(for: selectedIndex)))

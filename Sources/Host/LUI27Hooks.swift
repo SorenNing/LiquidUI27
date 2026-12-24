@@ -154,15 +154,57 @@ private extension UITabBar {
         let availableH = max(h, bounds.height - safeBottom)
         let yPos = max(-8, (availableH - h) * 0.5)
         let targetFrame = CGRect(x: padX, y: yPos, width: max(120, bounds.width - padX * 2), height: h)
-        if bar.frame != targetFrame {
+        if !bar.ngHostIsInteracting && bar.frame != targetFrame {
             bar.ngApplyHostFrame(targetFrame)
         }
+        if bar.overrideUserInterfaceStyle != overrideUserInterfaceStyle {
+            bar.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+        }
 
-        let mapped: [LGTabBarItem] = tabItems.map { it in
+        // Collect native UITabBarButton subviews sorted in logical order so system items (e.g. Phone app
+        // Favorites/Recents/Contacts where UITabBarItem.image/title are nil) still get their real icon & title.
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let nativeButtons: [UIView] = subviews
+            .filter { $0 !== bar && NSStringFromClass(type(of: $0)).contains("TabBarButton") }
+            .sorted { isRTL ? ($0.frame.minX > $1.frame.minX) : ($0.frame.minX < $1.frame.minX) }
+
+        func findImage(in root: UIView) -> UIImage? {
+            if let iv = root as? UIImageView, let img = iv.image { return img }
+            for c in root.subviews {
+                if let img = findImage(in: c) { return img }
+            }
+            return nil
+        }
+
+        func findTitle(in root: UIView) -> String? {
+            if let lbl = root as? UILabel, let t = lbl.text, !t.isEmpty {
+                let cls = NSStringFromClass(type(of: lbl))
+                if !cls.contains("Badge") { return t }
+            }
+            for c in root.subviews {
+                let cls = NSStringFromClass(type(of: c))
+                if cls.contains("Badge") { continue }
+                if let t = findTitle(in: c) { return t }
+            }
+            return nil
+        }
+
+        let mapped: [LGTabBarItem] = tabItems.enumerated().map { idx, it in
+            var iconImg = it.image
+            var selImg = it.selectedImage
+            var titleText = it.title
+            if nativeButtons.indices.contains(idx) {
+                let btn = nativeButtons[idx]
+                if iconImg == nil { iconImg = findImage(in: btn) }
+                if selImg == nil { selImg = iconImg }
+                if titleText == nil || titleText?.isEmpty == true {
+                    titleText = findTitle(in: btn)
+                }
+            }
             var lg = LGTabBarItem(
-                icon: it.image?.withRenderingMode(.alwaysTemplate),
-                selectedIcon: (it.selectedImage ?? it.image)?.withRenderingMode(.alwaysTemplate),
-                title: it.title
+                icon: iconImg?.withRenderingMode(.alwaysTemplate),
+                selectedIcon: (selImg ?? iconImg)?.withRenderingMode(.alwaysTemplate),
+                title: titleText
             )
             lg.ngBadge = it.badgeValue
             lg.ngBadgeColor = it.badgeColor

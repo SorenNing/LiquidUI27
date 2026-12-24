@@ -114,8 +114,10 @@ final class LGSwitch: UIView {
         effectiveUserInterfaceLayoutDirection == .rightToLeft
     }
 
+    private var isInteracting: Bool { isHeld || lensGlassSpring.value > 0.005 }
+
     func setOn(_ on: Bool, animated: Bool) {
-        if on == isOn && !isHeld { return }
+        if on == isOn || isInteracting { return }
         if !animated {
             isOn = on
             beforeOn = on
@@ -252,12 +254,16 @@ final class LGSwitch: UIView {
         let trackFrame = trackClipView.frame
         let middle = trackFrame.width * 0.5
 
-        // Fill strip
-        let fillOffset = CGFloat(stripSpring.value) * k * side
+        // Fill strip (1:1 switch.ts: width = stripLen * k, translated by -stripLen when OFF so maxX == 0)
+        let stripW = CGFloat(stripLen) * k
+        let fillOffset = CGFloat(stripSpring.value) * k
+        let fillX: CGFloat = isMirrored
+            ? (trackFrame.width - stripW - fillOffset)
+            : fillOffset
         fillView.frame = CGRect(
-            x: fillOffset,
+            x: fillX,
             y: 0,
-            width: trackFrame.width + CGFloat(stripLen) * k,
+            width: stripW,
             height: trackFrame.height
         )
         fillView.layer.cornerRadius = trackFrame.height * 0.5

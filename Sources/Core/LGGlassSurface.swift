@@ -187,11 +187,13 @@ final class LGGlassSurface: UIView {
                 }
             }
 
-            // Exact @glass-hq/liquid-glass auto appearance rule:
-            // When appearance == auto, untinted glass with shorter side <= 88pt adapts to backdrop brightness.
-            let shortSide = min(bounds.width, bounds.height)
-            if LUI27Config.shared.appearanceMode == LGAppearanceMode.auto.rawValue && shortSide <= 88.0 && glassTint == nil {
-                isDark = detectedDarkness > 0.5
+            // Respect system light/dark appearance in Auto mode so dark apps never flash white pills
+            // and light apps never flip black when scrolling over a dark thumbnail.
+            let appMode = LUI27Config.shared.appearanceMode
+            if appMode == LGAppearanceMode.light.rawValue {
+                isDark = false
+            } else if appMode == LGAppearanceMode.dark.rawValue {
+                isDark = true
             } else {
                 isDark = systemDark
             }
